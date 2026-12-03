@@ -213,12 +213,12 @@ export class AirtelAuth {
   }
 
   public toString(): string {
-    return `AirtelAuth(clientId=${JSON.stringify(this.clientId)}, clientSecret=<redacted>, baseUrl=${JSON.stringify(this.baseUrl)})`;
+    return `AirtelAuth(clientId=<redacted>, clientSecret=<redacted>, baseUrl=${JSON.stringify(this.baseUrl)})`;
   }
 
   public toJSON(): Record<string, unknown> {
     return {
-      clientId: this.clientId,
+      clientId: "<redacted>",
       clientSecret: "<redacted>",
       baseUrl: this.baseUrl,
     };
