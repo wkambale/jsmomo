@@ -4,6 +4,7 @@ import { JsMomoSDKError, WebhookVerificationError } from "../exceptions.js";
 import type { FetchLike } from "../http.js";
 import { DEFAULT_MAX_RESPONSE_BYTES, HttpClient, parseJsonObject } from "../http.js";
 import type { TelemetryHook } from "../telemetry.js";
+import type { TlsConfig, TlsConfigOptions } from "../tls.js";
 import {
   encodePathSegment,
   generateReferenceId,
@@ -433,6 +434,7 @@ function resolvePaystackRef(data: Record<string, unknown>, fallback: string): st
 
 export interface PaystackClientOptions {
   fetch?: FetchLike;
+  tls?: TlsConfig | TlsConfigOptions | null;
   maxResponseBytes?: number;
   telemetry?: TelemetryHook | null;
 }
@@ -510,6 +512,7 @@ export class PaystackClient {
       retryBackoff: this.config.retryBackoff,
       maxResponseBytes: options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES,
       fetch: options.fetch,
+      tls: options.tls,
       telemetry:
         options.telemetry !== undefined ? options.telemetry : this.config.telemetry,
       providerName: "Paystack",

@@ -8,6 +8,7 @@ import {
 import type { FetchLike } from "../http.js";
 import { DEFAULT_MAX_RESPONSE_BYTES, HttpClient, parseJsonObject } from "../http.js";
 import type { TelemetryHook } from "../telemetry.js";
+import type { TlsConfig, TlsConfigOptions } from "../tls.js";
 import {
   encodePathSegment,
   generateReferenceId,
@@ -282,6 +283,7 @@ function unwrapFlwBalance(res: Record<string, unknown>): [string, string] {
 
 export interface FlutterwaveClientOptions {
   fetch?: FetchLike;
+  tls?: TlsConfig | TlsConfigOptions | null;
   maxResponseBytes?: number;
   telemetry?: TelemetryHook | null;
 }
@@ -348,6 +350,7 @@ export class FlutterwaveClient {
       retryBackoff: this.config.retryBackoff,
       maxResponseBytes: options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES,
       fetch: options.fetch,
+      tls: options.tls,
       telemetry:
         options.telemetry !== undefined ? options.telemetry : this.config.telemetry,
       providerName: "Flutterwave",

@@ -1,4 +1,10 @@
-import { constants, createPublicKey, publicEncrypt } from "node:crypto";
+import {
+  constants,
+  createCipheriv,
+  createPublicKey,
+  publicEncrypt,
+  randomBytes,
+} from "node:crypto";
 import { inspect } from "node:util";
 
 import type { TelemetryHook } from "../telemetry.js";
@@ -67,6 +73,66 @@ export function encryptAirtelPin(pin: string, publicKeyPem: string): string {
     Buffer.from(pin, "utf8"),
   );
   return ciphertext.toString("base64");
+}
+
+export interface SignedAirtelPayload {
+  readonly xSignature: string;
+  readonly xKey: string;
+}
+
+/**
+ * Encrypt and sign an Airtel Money v2/v3 request payload using native `node:crypto`.
+ *
+ * Returns `{ xSignature, xKey }` headers per Airtel Africa Open API message-signing
+ * specification (AES-256-CBC PKCS#7 payload encryption + RSA PKCS#1 v1.5 wrapping of
+ * `"<b64_key>:<b64_iv>"`).
+ */
+export function signAirtelPayload(
+  payload: Record<string, unknown> | string | Uint8Array,
+  publicKeyPem: string,
+): SignedAirtelPayload {
+  let raw: Buffer;
+  if (payload instanceof Uint8Array) {
+    raw = Buffer.from(payload);
+  } else if (typeof payload === "string") {
+    raw = Buffer.from(payload, "utf8");
+  } else if (
+    payload !== null &&
+    typeof payload === "object" &&
+    !Array.isArray(payload)
+  ) {
+    raw = Buffer.from(JSON.stringify(payload), "utf8");
+  } else {
+    throw new TypeError("payload must be a plain object, string, or Uint8Array");
+  }
+  if (typeof publicKeyPem !== "string" || !publicKeyPem.trim()) {
+    throw new RangeError("publicKeyPem must be a non-empty PEM string");
+  }
+
+  const keyObj = createPublicKey(publicKeyPem);
+  if (keyObj.asymmetricKeyType !== "rsa") {
+    throw new TypeError("publicKeyPem must contain an RSA public key");
+  }
+
+  const aesKey = randomBytes(32);
+  const iv = randomBytes(16);
+  const cipher = createCipheriv("aes-256-cbc", aesKey, iv);
+  const encryptedPayload = Buffer.concat([cipher.update(raw), cipher.final()]);
+  const xSignature = encryptedPayload.toString("base64");
+
+  const keyIvCombo = Buffer.from(
+    `${aesKey.toString("base64")}:${iv.toString("base64")}`,
+    "ascii",
+  );
+  const encryptedKey = publicEncrypt(
+    {
+      key: keyObj,
+      padding: constants.RSA_PKCS1_PADDING,
+    },
+    keyIvCombo,
+  );
+  const xKey = encryptedKey.toString("base64");
+  return Object.freeze({ xSignature, xKey });
 }
 
 export interface AirtelConfigOptions {

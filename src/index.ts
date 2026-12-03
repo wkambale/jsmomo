@@ -15,9 +15,11 @@ export {
   AirtelTransactionResponse,
   type AirtelTransferParams,
   type AirtelWalletDetails,
+  type SignedAirtelPayload,
   checkAirtelResponseStatus,
   encryptAirtelPin,
   normaliseAirtelMsisdn,
+  signAirtelPayload,
 } from "./airtel/index.js";
 export { TokenCache } from "./auth.js";
 export { JsMomoSDK, type JsMomoSDKOptions } from "./client.js";
@@ -209,6 +211,16 @@ export type {
   TelemetryHook,
   WebhookTelemetryEvent,
 } from "./telemetry.js";
+export {
+  type PemInput,
+  TlsConfig,
+  type TlsConfigOptions,
+  type TlsMinVersion,
+  type TlsSecurityInfo,
+  createTlsFetch,
+  getTlsSecurityInfo,
+  parseOpenSslVersionTuple,
+} from "./tls.js";
 export {
   CARRIER_PREFIX_MAP,
   type CarrierMatch,
