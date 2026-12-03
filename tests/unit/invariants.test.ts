@@ -31,8 +31,11 @@ import {
   TokenResponse,
   WaveClient,
   WaveConfig,
+  deriveCandidateReferenceId,
   detectCarrierFromMsisdn,
+  validateAirtelReferenceId,
   validatePrintableText,
+  validateReferenceId,
 } from "../../src/index.js";
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -449,4 +452,50 @@ declare global {
 
     expect(formattedErrors).toEqual([]);
   }, 30_000);
+
+  it("deterministically adapts cross-provider reference IDs to satisfy every rail format rule", () => {
+    const paystackTransferRe = /^[a-z0-9_-]{16,50}$/;
+    const samples = [
+      "550e8400-e29b-41d4-a716-446655440000",
+      "ORD-2026-01",
+      "merchant_ref_with_more_than_thirty_characters_2026_0001",
+      "x".repeat(80),
+    ];
+
+    for (const rawRef of samples) {
+      const omRef = deriveCandidateReferenceId(rawRef, {
+        providerName: "orange_money",
+        operation: "collection",
+      });
+      expect(omRef).not.toBeNull();
+      expect(omRef!.length).toBeLessThanOrEqual(30);
+      expect(
+        deriveCandidateReferenceId(rawRef, {
+          providerName: "orange_money",
+          operation: "collection",
+        }),
+      ).toBe(omRef);
+
+      const mtnRef = deriveCandidateReferenceId(rawRef, {
+        providerName: "mtn_momo",
+        operation: "collection",
+      });
+      expect(mtnRef).not.toBeNull();
+      expect(() => validateReferenceId(mtnRef!)).not.toThrow();
+
+      const psRef = deriveCandidateReferenceId(rawRef, {
+        providerName: "paystack",
+        operation: "disbursement",
+      });
+      expect(psRef).not.toBeNull();
+      expect(psRef!).toMatch(paystackTransferRe);
+
+      const airtelRef = deriveCandidateReferenceId(rawRef, {
+        providerName: "airtel_money",
+        operation: "collection",
+      });
+      expect(airtelRef).not.toBeNull();
+      expect(() => validateAirtelReferenceId(airtelRef!)).not.toThrow();
+    }
+  });
 });

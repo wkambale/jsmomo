@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import type { AttemptedReference } from "../exceptions.js";
 import {
   AuthenticationError,
@@ -5,7 +7,12 @@ import {
   JsMomoSDKServerError,
   MissingCredentialsError,
 } from "../exceptions.js";
-import { detectCarrierFromMsisdn, generateReferenceId } from "../utils.js";
+import {
+  detectCarrierFromMsisdn,
+  generateReferenceId,
+  validateAirtelReferenceId,
+  validateReferenceId,
+} from "../utils.js";
 import type {
   PaymentProvider,
   ProviderBalanceOptions,
@@ -20,6 +27,103 @@ import type {
   PaymentResult,
 } from "./models.js";
 import { validateOperationKind } from "./models.js";
+
+const SAFE_ROUTER_REF_RE = /^[A-Za-z0-9._-]{1,128}$/;
+const PAYSTACK_TRANSFER_REF_RE = /^[a-z0-9_-]{16,50}$/;
+
+function deterministicUuidV4(seed: string): string {
+  const bytes = Buffer.from(createHash("sha256").update(seed).digest().subarray(0, 16));
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = bytes.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+/**
+ * Deterministically adapt a clean router `referenceId` to satisfy a target rail's
+ * format constraints during multi-provider routing.
+ */
+export function deriveCandidateReferenceId(
+  referenceId: string | null,
+  options: { providerName: string; operation: OperationKind },
+): string | null {
+  if (referenceId === null || typeof referenceId !== "string") {
+    return referenceId;
+  }
+  const cleaned = referenceId.trim();
+  if (
+    !cleaned ||
+    cleaned === "." ||
+    cleaned === ".." ||
+    !SAFE_ROUTER_REF_RE.test(cleaned)
+  ) {
+    return referenceId;
+  }
+
+  if (options.providerName === "orange_money") {
+    if (cleaned.length <= 30) {
+      return cleaned;
+    }
+    const digest = createHash("sha256")
+      .update(`js_momo_sdk:orange_money:${cleaned.toLowerCase()}`)
+      .digest("hex");
+    return `om-${digest.slice(0, 27)}`;
+  }
+
+  if (options.providerName === "mtn_momo") {
+    try {
+      validateReferenceId(cleaned);
+      return cleaned;
+    } catch {
+      return deterministicUuidV4(`js_momo_sdk:mtn_momo:${cleaned}`);
+    }
+  }
+
+  if (options.providerName === "paystack" && options.operation === "disbursement") {
+    if (PAYSTACK_TRANSFER_REF_RE.test(cleaned)) {
+      return cleaned;
+    }
+    const digest = createHash("sha256")
+      .update(`js_momo_sdk:paystack:${cleaned}`)
+      .digest("hex");
+    return `ps-${digest.slice(0, 29)}`;
+  }
+
+  if (options.providerName === "airtel_money") {
+    try {
+      return validateAirtelReferenceId(cleaned);
+    } catch {
+      const digest = createHash("sha256")
+        .update(`js_momo_sdk:airtel_money:${cleaned}`)
+        .digest("hex");
+      return `am-${digest.slice(0, 29)}`;
+    }
+  }
+
+  return referenceId;
+}
+
+function adaptRequestForCandidate<T extends PaymentRequest | DisbursementRequest>(
+  request: T,
+  options: { providerName: string; operation: OperationKind; multiCandidate: boolean },
+): T {
+  const baseRef = request.referenceId;
+  if (baseRef === null) {
+    return request;
+  }
+  if (!options.multiCandidate && options.providerName !== "orange_money") {
+    return request;
+  }
+  const adaptedRef = deriveCandidateReferenceId(baseRef, {
+    providerName: options.providerName,
+    operation: options.operation,
+  });
+  if (adaptedRef === null || adaptedRef === baseRef) {
+    return request;
+  }
+  const preservedExtId = request.externalId || baseRef.trim();
+  return request.withReferenceId(adaptedRef, preservedExtId) as T;
+}
 
 function supportsOperationAndCurrency(
   provider: PaymentProvider,
@@ -256,18 +360,24 @@ export class PaymentRouter {
       effectiveRequest = effectiveRequest.withReferenceId(generateReferenceId());
     }
 
+    const multiCandidate = candidates.length > 1;
     const attemptedRefs: AttemptedReference[] = [];
     for (let idx = 0; idx < candidates.length; idx += 1) {
       const candidate = candidates[idx]!;
+      const candidateRequest = adaptRequestForCandidate(effectiveRequest, {
+        providerName: candidate.name,
+        operation: "collection",
+        multiCandidate,
+      });
       try {
-        const result = await candidate.collect(effectiveRequest);
+        const result = await candidate.collect(candidateRequest);
         if (attemptedRefs.length > 0 && !("priorFailedAttempts" in result.raw)) {
           result.raw["priorFailedAttempts"] = [...attemptedRefs];
         }
         return result;
       } catch (err) {
         if (isFailoverError(err, allowAmbiguousWriteFallback)) {
-          const attemptRef = err.referenceId ?? effectiveRequest.referenceId;
+          const attemptRef = err.referenceId ?? candidateRequest.referenceId;
           attemptedRefs.push({
             provider: candidate.name,
             referenceId: attemptRef,
@@ -282,7 +392,7 @@ export class PaymentRouter {
           continue;
         }
         if (err instanceof JsMomoSDKError) {
-          const attemptRef = err.referenceId ?? effectiveRequest.referenceId;
+          const attemptRef = err.referenceId ?? candidateRequest.referenceId;
           if (err.referenceId === null && attemptRef !== null) {
             err.referenceId = attemptRef;
           }
@@ -323,18 +433,24 @@ export class PaymentRouter {
       effectiveRequest = effectiveRequest.withReferenceId(generateReferenceId());
     }
 
+    const multiCandidate = candidates.length > 1;
     const attemptedRefs: AttemptedReference[] = [];
     for (let idx = 0; idx < candidates.length; idx += 1) {
       const candidate = candidates[idx]!;
+      const candidateRequest = adaptRequestForCandidate(effectiveRequest, {
+        providerName: candidate.name,
+        operation: "disbursement",
+        multiCandidate,
+      });
       try {
-        const result = await candidate.disburse(effectiveRequest);
+        const result = await candidate.disburse(candidateRequest);
         if (attemptedRefs.length > 0 && !("priorFailedAttempts" in result.raw)) {
           result.raw["priorFailedAttempts"] = [...attemptedRefs];
         }
         return result;
       } catch (err) {
         if (isFailoverError(err, allowAmbiguousWriteFallback)) {
-          const attemptRef = err.referenceId ?? effectiveRequest.referenceId;
+          const attemptRef = err.referenceId ?? candidateRequest.referenceId;
           attemptedRefs.push({
             provider: candidate.name,
             referenceId: attemptRef,
@@ -349,7 +465,7 @@ export class PaymentRouter {
           continue;
         }
         if (err instanceof JsMomoSDKError) {
-          const attemptRef = err.referenceId ?? effectiveRequest.referenceId;
+          const attemptRef = err.referenceId ?? candidateRequest.referenceId;
           if (err.referenceId === null && attemptRef !== null) {
             err.referenceId = attemptRef;
           }

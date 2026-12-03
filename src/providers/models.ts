@@ -110,13 +110,13 @@ export class PaymentRequest {
     Object.freeze(this);
   }
 
-  public withReferenceId(referenceId: string): PaymentRequest {
+  public withReferenceId(referenceId: string, externalId?: string): PaymentRequest {
     return new PaymentRequest({
       amount: this.amount,
       currency: this.currency,
       payerMsisdn: this.payerMsisdn,
       payerEmail: this.payerEmail,
-      externalId: this.externalId,
+      externalId: externalId !== undefined ? externalId : this.externalId,
       payerMessage: this.payerMessage,
       payeeNote: this.payeeNote,
       referenceId,
@@ -179,13 +179,16 @@ export class DisbursementRequest {
     Object.freeze(this);
   }
 
-  public withReferenceId(referenceId: string): DisbursementRequest {
+  public withReferenceId(
+    referenceId: string,
+    externalId?: string,
+  ): DisbursementRequest {
     return new DisbursementRequest({
       amount: this.amount,
       currency: this.currency,
       payeeMsisdn: this.payeeMsisdn,
       payeeBankCode: this.payeeBankCode,
-      externalId: this.externalId,
+      externalId: externalId !== undefined ? externalId : this.externalId,
       payerMessage: this.payerMessage,
       payeeNote: this.payeeNote,
       referenceId,

@@ -1,7 +1,11 @@
 import { createHmac } from "node:crypto";
 import { inspect } from "node:util";
 
-import { JsMomoSDKError, WebhookVerificationError } from "../exceptions.js";
+import {
+  JsMomoSDKError,
+  ResourceNotFoundError,
+  WebhookVerificationError,
+} from "../exceptions.js";
 import type { FetchLike } from "../http.js";
 import { DEFAULT_MAX_RESPONSE_BYTES, HttpClient, parseJsonObject } from "../http.js";
 import type { TelemetryHook } from "../telemetry.js";
@@ -738,8 +742,24 @@ export class WaveProvider implements PaymentProvider {
     options: ProviderStatusOptions = {},
   ): Promise<PaymentResult> {
     const kind = validateOperationKind(options.kind ?? "collection");
+    if (typeof referenceId !== "string" || !referenceId.trim()) {
+      throw new RangeError("referenceId must be a non-empty string");
+    }
+    const cleaned = referenceId.trim();
     if (kind === "disbursement") {
-      const payout = await this.client.getPayout(referenceId);
+      let payout: WavePayoutResponse;
+      if (cleaned.startsWith("pt-")) {
+        payout = await this.client.getPayout(cleaned);
+      } else {
+        const matches = await this.client.searchPayouts(cleaned);
+        if (matches.length === 0) {
+          throw new ResourceNotFoundError(
+            `Wave payout not found for clientReference: ${cleaned}`,
+            { referenceId: cleaned, statusCode: 404, provider: this.name },
+          );
+        }
+        payout = matches[0]!;
+      }
       return new PaymentResult({
         provider: this.name,
         referenceId: payout.id,
@@ -752,7 +772,19 @@ export class WaveProvider implements PaymentProvider {
         raw: { ...payout },
       });
     }
-    const session = await this.client.getCheckoutSession(referenceId);
+    let session: WaveCheckoutSession;
+    if (cleaned.startsWith("cos-")) {
+      session = await this.client.getCheckoutSession(cleaned);
+    } else {
+      const matches = await this.client.searchCheckoutSessions(cleaned);
+      if (matches.length === 0) {
+        throw new ResourceNotFoundError(
+          `Wave checkout session not found for clientReference: ${cleaned}`,
+          { referenceId: cleaned, statusCode: 404, provider: this.name },
+        );
+      }
+      session = matches[0]!;
+    }
     return new PaymentResult({
       provider: this.name,
       referenceId: session.id,

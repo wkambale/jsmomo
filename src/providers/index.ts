@@ -88,6 +88,7 @@ export {
   type RouteWriteOptions,
   type RouterBalanceOptions,
   type RouterStatusOptions,
+  deriveCandidateReferenceId,
 } from "./router.js";
 export {
   WAVE_BASE_URL,
