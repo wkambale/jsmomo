@@ -183,6 +183,7 @@ export {
   type WavePayoutParams,
   type WavePayoutResponse,
   WaveProvider,
+  deriveCandidateReferenceId,
   isPaymentProvider,
   validateOperationKind,
 } from "./providers/index.js";

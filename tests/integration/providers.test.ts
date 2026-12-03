@@ -1773,9 +1773,9 @@ describe("Pan-African Providers Integration", () => {
         },
         {
           fetch: async (url) => {
-            if (url.endsWith("/v1/checkout/sessions/exp-1")) {
+            if (url.endsWith("/v1/checkout/sessions/cos-exp-1")) {
               return jsonResp({
-                id: "exp-1",
+                id: "cos-exp-1",
                 amount: "100",
                 currency: "XOF",
                 checkout_status: "expired",
@@ -1783,14 +1783,58 @@ describe("Pan-African Providers Integration", () => {
                 last_payment_error: "timed out",
               });
             }
-            if (url.endsWith("/v1/payout/rev-1")) {
+            if (url.endsWith("/v1/payout/pt-rev-1")) {
               return jsonResp({
-                id: "rev-1",
+                id: "pt-rev-1",
                 amount: "100",
                 currency: "XOF",
                 status: "reversed",
                 payout_error: { code: "REV" },
               });
+            }
+            if (
+              url.includes(
+                "/v1/checkout/sessions/search?client_reference=ord-wave-found",
+              )
+            ) {
+              return jsonResp({
+                result: [
+                  {
+                    id: "cos-search-1",
+                    amount: "500",
+                    currency: "XOF",
+                    checkout_status: "complete",
+                    payment_status: "succeeded",
+                    client_reference: "ord-wave-found",
+                  },
+                ],
+              });
+            }
+            if (
+              url.includes(
+                "/v1/checkout/sessions/search?client_reference=ord-wave-missing",
+              )
+            ) {
+              return jsonResp({ result: [] });
+            }
+            if (url.includes("/v1/payouts/search?client_reference=payout-wave-found")) {
+              return jsonResp({
+                result: [
+                  {
+                    id: "pt-search-1",
+                    receive_amount: "500",
+                    amount: "500",
+                    currency: "XOF",
+                    status: "succeeded",
+                    client_reference: "payout-wave-found",
+                  },
+                ],
+              });
+            }
+            if (
+              url.includes("/v1/payouts/search?client_reference=payout-wave-missing")
+            ) {
+              return jsonResp({ result: [] });
             }
             if (url.endsWith("/v1/balance")) {
               return jsonResp({ bad: true });
@@ -1800,10 +1844,25 @@ describe("Pan-African Providers Integration", () => {
         },
       ),
     );
-    expect((await waveEdge.getStatus("exp-1")).status).toBe(NormalizedStatus.EXPIRED);
-    const rev = await waveEdge.getStatus("rev-1", { kind: "disbursement" });
+    expect((await waveEdge.getStatus("cos-exp-1")).status).toBe(
+      NormalizedStatus.EXPIRED,
+    );
+    const rev = await waveEdge.getStatus("pt-rev-1", { kind: "disbursement" });
     expect(rev.status).toBe(NormalizedStatus.REVERSED);
     expect(rev.reason).toBe("REV");
+    const byClientRef = await waveEdge.getStatus("ord-wave-found");
+    expect(byClientRef.referenceId).toBe("cos-search-1");
+    expect(byClientRef.status).toBe(NormalizedStatus.SUCCEEDED);
+    await expect(waveEdge.getStatus("ord-wave-missing")).rejects.toThrow("not found");
+    const payoutByRef = await waveEdge.getStatus("payout-wave-found", {
+      kind: "disbursement",
+    });
+    expect(payoutByRef.referenceId).toBe("pt-search-1");
+    expect(payoutByRef.status).toBe(NormalizedStatus.SUCCEEDED);
+    await expect(
+      waveEdge.getStatus("payout-wave-missing", { kind: "disbursement" }),
+    ).rejects.toThrow("not found");
+    await expect(waveEdge.getStatus("   ")).rejects.toThrow("non-empty");
     await expect(waveEdge.getBalance()).rejects.toThrow("WaveBalanceResponse");
 
     // M-Pesa config & method validations

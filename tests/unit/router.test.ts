@@ -29,6 +29,7 @@ import {
   ProviderCapabilities,
   WaveClient,
   WaveProvider,
+  deriveCandidateReferenceId,
   isPaymentProvider,
 } from "../../src/providers/index.js";
 import { CARRIER_PREFIX_MAP } from "../../src/utils.js";
@@ -240,7 +241,13 @@ describe("PaymentRouter", () => {
     );
     expect(recoveredDisb.provider).toBe("airtel_money");
     expect(recoveredDisb.raw["priorFailedAttempts"]).toEqual([
-      { provider: "mtn_momo", referenceId: "disb-shared-1" },
+      {
+        provider: "mtn_momo",
+        referenceId: deriveCandidateReferenceId("disb-shared-1", {
+          providerName: "mtn_momo",
+          operation: "disbursement",
+        }),
+      },
     ]);
 
     // When all candidates fail, attemptedReferences lists every rail
@@ -558,5 +565,97 @@ describe("PaymentRouter", () => {
     await cdMpesaFallback.close();
 
     await multiRouter.close();
+  });
+
+  it("adapts cross-provider referenceId deterministically while preserving externalId during failover", async () => {
+    const seen: Record<string, { ref: string | null; ext: string }> = {};
+    const orangeFail = makeStubProvider("orange_money", {
+      currencies: ["XOF"],
+      onCollect: async (req) => {
+        seen["orange_money"] = { ref: req.referenceId, ext: req.externalId };
+        throw new AuthenticationError("Orange token expired", {
+          referenceId: req.referenceId,
+        });
+      },
+    });
+    const mtnOk = makeStubProvider("mtn_momo", {
+      currencies: ["XOF"],
+      onCollect: async (req) => {
+        seen["mtn_momo"] = { ref: req.referenceId, ext: req.externalId };
+        return new PaymentResult({
+          provider: "mtn_momo",
+          referenceId: req.referenceId ?? "fallback",
+          status: NormalizedStatus.PENDING,
+          amount: req.amount,
+          currency: req.currency,
+          externalId: req.externalId,
+        });
+      },
+    });
+    const paystackDisbOk = makeStubProvider("paystack", {
+      currencies: ["GHS"],
+      onDisburse: async (req) => {
+        seen["paystack_disb"] = { ref: req.referenceId, ext: req.externalId };
+        return new PaymentResult({
+          provider: "paystack",
+          referenceId: req.referenceId ?? "ps-fallback",
+          status: NormalizedStatus.PENDING,
+          amount: req.amount,
+          currency: req.currency,
+          externalId: req.externalId,
+        });
+      },
+    });
+    const mtnDisbFail = makeStubProvider("mtn_momo", {
+      currencies: ["GHS"],
+      onDisburse: async (req) => {
+        seen["mtn_disb"] = { ref: req.referenceId, ext: req.externalId };
+        throw new AuthenticationError("MTN auth failed", {
+          referenceId: req.referenceId,
+        });
+      },
+    });
+
+    const longRef = "MERCHANT_ORDER_REFERENCE_LONGER_THAN_THIRTY_CHARS_2026";
+    const colRouter = new PaymentRouter({
+      providers: [orangeFail, mtnOk],
+      defaultProvider: "orange_money",
+    });
+
+    const colRes = await colRouter.collect(
+      new PaymentRequest({
+        amount: "1000",
+        currency: "XOF",
+        payerMsisdn: "+225071234567",
+        referenceId: longRef,
+      }),
+      { provider: "orange_money", fallback: true },
+    );
+    expect(colRes.provider).toBe("mtn_momo");
+    expect(seen["orange_money"]?.ref?.length).toBeLessThanOrEqual(30);
+    expect(seen["orange_money"]?.ext).toBe(longRef);
+    expect(seen["mtn_momo"]?.ref).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+    expect(seen["mtn_momo"]?.ext).toBe(longRef);
+    await colRouter.close();
+
+    const disbRouter = new PaymentRouter({
+      providers: [mtnDisbFail, paystackDisbOk],
+      defaultProvider: "mtn_momo",
+    });
+    const disbRes = await disbRouter.disburse(
+      new DisbursementRequest({
+        amount: "50",
+        currency: "GHS",
+        payeeMsisdn: "+233241234567",
+        referenceId: "SHORT-UPPER-REF",
+      }),
+      { provider: "mtn_momo", fallback: true },
+    );
+    expect(disbRes.provider).toBe("paystack");
+    expect(seen["paystack_disb"]?.ref).toMatch(/^[a-z0-9_-]{16,50}$/);
+    expect(seen["paystack_disb"]?.ext).toBe("SHORT-UPPER-REF");
+    await disbRouter.close();
   });
 });
