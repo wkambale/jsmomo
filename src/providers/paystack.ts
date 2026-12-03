@@ -1,6 +1,6 @@
 import { inspect } from "node:util";
 
-import { JsMomoSDKError } from "../exceptions.js";
+import { JsMomoSDKError, WebhookVerificationError } from "../exceptions.js";
 import type { FetchLike } from "../http.js";
 import { DEFAULT_MAX_RESPONSE_BYTES, HttpClient, parseJsonObject } from "../http.js";
 import type { TelemetryHook } from "../telemetry.js";
@@ -28,8 +28,10 @@ import type {
 import type { BalanceResult, DisbursementRequest, PaymentRequest } from "./models.js";
 import {
   NormalizedStatus,
+  ObservationSource,
   PaymentResult,
   ProviderCapabilities,
+  StatusFinality,
   validateOperationKind,
 } from "./models.js";
 
@@ -266,16 +268,124 @@ function unwrapPaystackBalance(
 function mapPaystackStatus(rawStatus: string): NormalizedStatus {
   const norm = rawStatus.trim().toLowerCase();
   if (norm === "success" || norm === "succeeded") return NormalizedStatus.SUCCEEDED;
-  if (
-    norm === "failed" ||
-    norm === "abandoned" ||
-    norm === "rejected" ||
-    norm === "blocked"
-  ) {
+  if (norm === "abandoned") return NormalizedStatus.EXPIRED;
+  if (norm === "failed" || norm === "rejected" || norm === "blocked") {
     return NormalizedStatus.FAILED;
   }
   if (norm === "reversed") return NormalizedStatus.REVERSED;
   return NormalizedStatus.PENDING;
+}
+
+function paystackFinality(rawStatus: string, status: NormalizedStatus): StatusFinality {
+  const norm = rawStatus.trim().toLowerCase();
+  if (status === NormalizedStatus.INITIATED || status === NormalizedStatus.PENDING) {
+    return StatusFinality.NON_FINAL;
+  }
+  if (norm === "abandoned" || status === NormalizedStatus.EXPIRED) {
+    return StatusFinality.PROVISIONAL;
+  }
+  return StatusFinality.FINAL;
+}
+
+const PAYSTACK_EVENT_STATUS_MAP: Record<string, NormalizedStatus> = {
+  "charge.success": NormalizedStatus.SUCCEEDED,
+  "charge.failed": NormalizedStatus.FAILED,
+  "transfer.success": NormalizedStatus.SUCCEEDED,
+  "transfer.failed": NormalizedStatus.FAILED,
+  "transfer.reversed": NormalizedStatus.REVERSED,
+  "refund.processed": NormalizedStatus.REVERSED,
+  "refund.succeeded": NormalizedStatus.REVERSED,
+};
+
+/** Parse a Paystack webhook event payload into a normalized PaymentResult. */
+export function parsePaystackWebhook(
+  payload: unknown,
+  options: { referenceId?: string | null } = {},
+): PaymentResult {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new WebhookVerificationError(
+      "Paystack webhook payload must be a JSON object",
+    );
+  }
+  const root = payload as Record<string, unknown>;
+  const dataObj = root["data"];
+  if (!dataObj || typeof dataObj !== "object" || Array.isArray(dataObj)) {
+    throw new WebhookVerificationError(
+      "Paystack webhook payload missing 'data' object",
+    );
+  }
+  const data = dataObj as Record<string, unknown>;
+  const event =
+    typeof root["event"] === "string" ? root["event"].trim().toLowerCase() : "";
+  const rawDataStatus = typeof data["status"] === "string" ? data["status"].trim() : "";
+
+  let status: NormalizedStatus;
+  let rawStatus: string;
+  if (
+    event === "transfer.reversed" ||
+    event === "refund.processed" ||
+    event === "refund.succeeded" ||
+    (event.startsWith("refund.") &&
+      ["processed", "success", "succeeded", "reversed"].includes(
+        rawDataStatus.toLowerCase(),
+      ))
+  ) {
+    status = NormalizedStatus.REVERSED;
+    rawStatus = rawDataStatus || event;
+  } else if (rawDataStatus) {
+    status = mapPaystackStatus(rawDataStatus);
+    rawStatus = rawDataStatus;
+  } else if (event in PAYSTACK_EVENT_STATUS_MAP) {
+    status = PAYSTACK_EVENT_STATUS_MAP[event]!;
+    rawStatus = event;
+  } else {
+    throw new WebhookVerificationError(
+      "Paystack webhook payload missing recognizable status or event",
+    );
+  }
+
+  const rawRef =
+    options.referenceId ??
+    data["reference"] ??
+    data["transaction_reference"] ??
+    data["transfer_code"] ??
+    (data["id"] !== undefined && data["id"] !== null ? String(data["id"]) : null);
+  const resolvedRef =
+    rawRef !== undefined && rawRef !== null ? String(rawRef).trim() : "";
+  if (!resolvedRef) {
+    throw new WebhookVerificationError(
+      "Paystack webhook payload is missing a transaction reference",
+    );
+  }
+
+  const amount =
+    data["amount"] !== undefined && data["amount"] !== null
+      ? fromMinorUnits(data["amount"])
+      : null;
+  const txId =
+    data["id"] !== undefined && data["id"] !== null ? String(data["id"]) : null;
+  const currencyVal = data["currency"];
+  const currency =
+    typeof currencyVal === "string" && currencyVal.trim()
+      ? currencyVal.trim().toUpperCase()
+      : null;
+  const reasonVal = data["gateway_response"] ?? data["reason"];
+  const reason = typeof reasonVal === "string" && reasonVal ? reasonVal : null;
+
+  return new PaymentResult({
+    provider: "paystack",
+    referenceId: resolvedRef,
+    status,
+    amount,
+    currency,
+    providerTransactionId: txId,
+    reason,
+    rawStatus,
+    source: ObservationSource.WEBHOOK,
+    finality: paystackFinality(rawStatus, status),
+    supportsStatusPolling: true,
+    raw: root,
+  });
 }
 
 function validatePaystackReference(reference?: string | null): string {
@@ -763,6 +873,10 @@ export class PaystackProvider implements PaymentProvider {
         typeof data["authorization_url"] === "string"
           ? data["authorization_url"]
           : null,
+      rawStatus: "initialized",
+      source: ObservationSource.INITIATION,
+      finality: StatusFinality.NON_FINAL,
+      supportsStatusPolling: true,
       raw: res,
     });
   }
@@ -782,13 +896,19 @@ export class PaystackProvider implements PaymentProvider {
       reason: request.payerMessage || "Payout",
     });
     const data = unwrapPaystackData(res, ref);
+    const rawStatus = String(data["status"] ?? "pending").trim() || "pending";
+    const status = mapPaystackStatus(rawStatus);
     return new PaymentResult({
       provider: this.name,
       referenceId: resolvePaystackRef(data, ref),
-      status: mapPaystackStatus(String(data["status"] ?? "pending")),
+      status,
       amount: request.amount,
       currency: request.currency,
       externalId: request.externalId || null,
+      rawStatus,
+      source: ObservationSource.INITIATION,
+      finality: paystackFinality(rawStatus, status),
+      supportsStatusPolling: true,
       raw: res,
     });
   }
@@ -811,14 +931,20 @@ export class PaystackProvider implements PaymentProvider {
       data["id"] !== undefined && data["id"] !== null ? String(data["id"]) : null;
     const reasonVal = data["gateway_response"] ?? data["reason"];
     const reason = typeof reasonVal === "string" && reasonVal ? reasonVal : null;
+    const rawStatus = String(data["status"] ?? "pending").trim() || "pending";
+    const status = mapPaystackStatus(rawStatus);
     return new PaymentResult({
       provider: this.name,
       referenceId,
-      status: mapPaystackStatus(String(data["status"] ?? "pending")),
+      status,
       amount,
       currency: typeof data["currency"] === "string" ? data["currency"] : null,
       providerTransactionId: txId,
       reason,
+      rawStatus,
+      source: ObservationSource.POLL,
+      finality: paystackFinality(rawStatus, status),
+      supportsStatusPolling: true,
       raw: res,
     });
   }

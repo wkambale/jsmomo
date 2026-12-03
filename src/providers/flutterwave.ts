@@ -1,6 +1,10 @@
 import { inspect } from "node:util";
 
-import { JsMomoSDKError, ResourceNotFoundError } from "../exceptions.js";
+import {
+  JsMomoSDKError,
+  ResourceNotFoundError,
+  WebhookVerificationError,
+} from "../exceptions.js";
 import type { FetchLike } from "../http.js";
 import { DEFAULT_MAX_RESPONSE_BYTES, HttpClient, parseJsonObject } from "../http.js";
 import type { TelemetryHook } from "../telemetry.js";
@@ -29,8 +33,10 @@ import type {
 import type { BalanceResult, DisbursementRequest, PaymentRequest } from "./models.js";
 import {
   NormalizedStatus,
+  ObservationSource,
   PaymentResult,
   ProviderCapabilities,
+  StatusFinality,
   validateOperationKind,
 } from "./models.js";
 
@@ -668,6 +674,98 @@ export class FlutterwaveClient {
   }
 }
 
+function flwFinality(status: NormalizedStatus): StatusFinality {
+  if (status === NormalizedStatus.INITIATED || status === NormalizedStatus.PENDING) {
+    return StatusFinality.NON_FINAL;
+  }
+  return StatusFinality.FINAL;
+}
+
+function mapFlwDataToResult(
+  provider: string,
+  referenceId: string,
+  data: Record<string, unknown>,
+  raw: Record<string, unknown>,
+  source: ObservationSource = ObservationSource.POLL,
+): PaymentResult {
+  const amount =
+    data["amount"] !== undefined && data["amount"] !== null
+      ? String(data["amount"])
+      : null;
+  const txId =
+    data["id"] !== undefined && data["id"] !== null ? String(data["id"]) : null;
+  const extVal = data["tx_ref"] ?? data["reference"];
+  const externalId = typeof extVal === "string" && extVal ? extVal : null;
+  const reasonVal = data["complete_message"] ?? data["processor_response"];
+  const reason = typeof reasonVal === "string" && reasonVal ? reasonVal : null;
+  const rawStatus = String(data["status"] ?? "pending").trim() || "pending";
+  const status = mapFlwStatus(rawStatus);
+  return new PaymentResult({
+    provider,
+    referenceId,
+    status,
+    amount,
+    currency: typeof data["currency"] === "string" ? data["currency"] : null,
+    providerTransactionId: txId,
+    externalId,
+    reason,
+    rawStatus,
+    source,
+    finality: flwFinality(status),
+    supportsStatusPolling: true,
+    raw,
+  });
+}
+
+/** Parse a Flutterwave webhook event payload into a normalized PaymentResult. */
+export function parseFlutterwaveWebhook(
+  payload: unknown,
+  options: { referenceId?: string | null } = {},
+): PaymentResult {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new WebhookVerificationError(
+      "Flutterwave webhook payload must be a JSON object",
+    );
+  }
+  const root = payload as Record<string, unknown>;
+  const dataObj = root["data"];
+  if (!dataObj || typeof dataObj !== "object" || Array.isArray(dataObj)) {
+    throw new WebhookVerificationError(
+      "Flutterwave webhook payload missing 'data' object",
+    );
+  }
+  const data = dataObj as Record<string, unknown>;
+  const rawStatusVal = data["status"];
+  const rawStatus =
+    rawStatusVal !== undefined && rawStatusVal !== null
+      ? String(rawStatusVal).trim()
+      : "";
+  if (!rawStatus) {
+    throw new WebhookVerificationError(
+      "Flutterwave webhook 'data' object missing 'status'",
+    );
+  }
+  const rawRef =
+    options.referenceId ??
+    data["tx_ref"] ??
+    data["reference"] ??
+    (data["id"] !== undefined && data["id"] !== null ? String(data["id"]) : null);
+  const resolvedRef =
+    rawRef !== undefined && rawRef !== null ? String(rawRef).trim() : "";
+  if (!resolvedRef) {
+    throw new WebhookVerificationError(
+      "Flutterwave webhook payload is missing a transaction reference",
+    );
+  }
+  return mapFlwDataToResult(
+    "flutterwave",
+    resolvedRef,
+    data,
+    root,
+    ObservationSource.WEBHOOK,
+  );
+}
+
 /** Unified provider adapter for Flutterwave. */
 export class FlutterwaveProvider implements PaymentProvider {
   public readonly name = "flutterwave";
@@ -697,6 +795,10 @@ export class FlutterwaveProvider implements PaymentProvider {
       currency: request.currency,
       externalId: request.externalId || ref,
       checkoutUrl: typeof data["link"] === "string" ? data["link"] : null,
+      rawStatus: "pending",
+      source: ObservationSource.INITIATION,
+      finality: StatusFinality.NON_FINAL,
+      supportsStatusPolling: true,
       raw: res,
     });
   }
@@ -714,13 +816,19 @@ export class FlutterwaveProvider implements PaymentProvider {
     });
     const data = unwrapFlwData(res, ref);
     const idOrRef = data["id"] ?? data["reference"] ?? ref;
+    const rawStatus = String(data["status"] ?? "pending").trim() || "pending";
+    const status = mapFlwStatus(rawStatus);
     return new PaymentResult({
       provider: this.name,
       referenceId: String(idOrRef),
-      status: mapFlwStatus(String(data["status"] ?? "pending")),
+      status,
       amount: request.amount,
       currency: request.currency,
       externalId: String(data["reference"] ?? ref),
+      rawStatus,
+      source: ObservationSource.INITIATION,
+      finality: flwFinality(status),
+      supportsStatusPolling: true,
       raw: res,
     });
   }
@@ -737,24 +845,13 @@ export class FlutterwaveProvider implements PaymentProvider {
           : await this.client.getTransferByReference(referenceId)
         : await this.client.verifyByReference(referenceId);
     const data = unwrapFlwData(res, referenceId);
-    const amount =
-      data["amount"] !== undefined && data["amount"] !== null
-        ? String(data["amount"])
-        : null;
-    const txId =
-      data["id"] !== undefined && data["id"] !== null ? String(data["id"]) : null;
-    const reasonVal = data["complete_message"] ?? data["processor_response"];
-    const reason = typeof reasonVal === "string" && reasonVal ? reasonVal : null;
-    return new PaymentResult({
-      provider: this.name,
+    return mapFlwDataToResult(
+      this.name,
       referenceId,
-      status: mapFlwStatus(String(data["status"] ?? "pending")),
-      amount,
-      currency: typeof data["currency"] === "string" ? data["currency"] : null,
-      providerTransactionId: txId,
-      reason,
-      raw: res,
-    });
+      data,
+      res,
+      ObservationSource.POLL,
+    );
   }
 
   public async getBalance(

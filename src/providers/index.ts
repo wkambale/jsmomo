@@ -1,4 +1,4 @@
-export { AirtelMoneyProvider } from "./airtel.js";
+export { AirtelMoneyProvider, parseAirtelWebhook } from "./airtel.js";
 export {
   type PaymentProvider,
   type ProviderBalanceOptions,
@@ -16,12 +16,15 @@ export {
   FlutterwaveProvider,
   type FlutterwaveRefundOptions,
   type FlutterwaveTransferParams,
+  parseFlutterwaveWebhook,
 } from "./flutterwave.js";
 export {
   type BalanceResult,
   DisbursementRequest,
   type DisbursementRequestInit,
+  type MultiRailReconciliation,
   NormalizedStatus,
+  ObservationSource,
   type OperationKind,
   PaymentRequest,
   type PaymentRequestInit,
@@ -29,6 +32,11 @@ export {
   type PaymentResultInit,
   ProviderCapabilities,
   type ProviderCapabilitiesInit,
+  StatusFinality,
+  type StatusTransition,
+  TransitionKind,
+  reconcileMultiRail,
+  reconcileStatus,
   validateOperationKind,
 } from "./models.js";
 export {
@@ -54,8 +62,9 @@ export {
   normaliseMpesaMsisdn,
   parseMpesaB2CCallback,
   parseMpesaStkCallback,
+  parseMpesaWebhook,
 } from "./mpesa.js";
-export { MtnMomoProvider } from "./mtn.js";
+export { MtnMomoProvider, parseMtnWebhook } from "./mtn.js";
 export {
   ORANGE_BASE_URL,
   ORANGE_DEFAULT_API_PATH_PREFIX,
@@ -67,6 +76,7 @@ export {
   type OrangePaymentContext,
   type OrangePaymentContextStore,
   type OrangeWebPaymentParams,
+  parseOrangeWebhook,
 } from "./orange.js";
 export {
   PAYSTACK_BASE_URL,
@@ -81,14 +91,17 @@ export {
   type PaystackRefundParams,
   type PaystackTransferParams,
   type PaystackTransferRecipientParams,
+  parsePaystackWebhook,
 } from "./paystack.js";
 export {
+  type ParseWebhookOptions,
   PaymentRouter,
   type PaymentRouterOptions,
   type RouteWriteOptions,
   type RouterBalanceOptions,
   type RouterStatusOptions,
   deriveCandidateReferenceId,
+  parseWebhook,
 } from "./router.js";
 export {
   WAVE_BASE_URL,
@@ -102,4 +115,5 @@ export {
   type WavePayoutParams,
   type WavePayoutResponse,
   WaveProvider,
+  parseWaveWebhook,
 } from "./wave.js";

@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { inspect } from "node:util";
 
 import { TokenCache } from "../auth.js";
-import { JsMomoSDKError } from "../exceptions.js";
+import { JsMomoSDKError, WebhookVerificationError } from "../exceptions.js";
 import type { FetchLike } from "../http.js";
 import { DEFAULT_MAX_RESPONSE_BYTES, HttpClient, parseJsonObject } from "../http.js";
 import type { TelemetryHook } from "../telemetry.js";
@@ -28,8 +28,10 @@ import type {
 import type { BalanceResult, DisbursementRequest, PaymentRequest } from "./models.js";
 import {
   NormalizedStatus,
+  ObservationSource,
   PaymentResult,
   ProviderCapabilities,
+  StatusFinality,
   validateOperationKind,
 } from "./models.js";
 
@@ -301,6 +303,91 @@ function mapOrangeStatus(rawStatus: string): NormalizedStatus {
     return NormalizedStatus.FAILED;
   }
   return NormalizedStatus.PENDING;
+}
+
+function orangeFinality(
+  status: NormalizedStatus,
+  source: ObservationSource,
+): StatusFinality {
+  if (status === NormalizedStatus.INITIATED || status === NormalizedStatus.PENDING) {
+    return StatusFinality.NON_FINAL;
+  }
+  if (status === NormalizedStatus.EXPIRED && source !== ObservationSource.WEBHOOK) {
+    return StatusFinality.PROVISIONAL;
+  }
+  return StatusFinality.FINAL;
+}
+
+/** Parse an Orange Money notif_url webhook payload into a normalized PaymentResult. */
+export function parseOrangeWebhook(
+  payload: unknown,
+  options: { referenceId?: string | null } = {},
+): PaymentResult {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new WebhookVerificationError(
+      "Orange Money webhook payload must be a JSON object",
+    );
+  }
+  const root = payload as Record<string, unknown>;
+  const rawStatusVal = root["status"];
+  const rawStatus =
+    rawStatusVal !== undefined && rawStatusVal !== null
+      ? String(rawStatusVal).trim()
+      : "";
+  if (!rawStatus) {
+    throw new WebhookVerificationError("Orange Money webhook payload missing 'status'");
+  }
+  const txnidVal = root["txnid"];
+  const txnid =
+    txnidVal !== undefined && txnidVal !== null && String(txnidVal).trim()
+      ? String(txnidVal).trim()
+      : null;
+  const payTokenVal = root["pay_token"];
+  const payToken =
+    payTokenVal !== undefined && payTokenVal !== null && String(payTokenVal).trim()
+      ? String(payTokenVal).trim()
+      : null;
+  const orderIdVal = root["order_id"];
+  const orderId =
+    orderIdVal !== undefined && orderIdVal !== null && String(orderIdVal).trim()
+      ? String(orderIdVal).trim()
+      : null;
+  const resolvedRef =
+    (typeof options.referenceId === "string" ? options.referenceId.trim() : "") ||
+    payToken ||
+    orderId ||
+    txnid ||
+    "";
+  if (!resolvedRef) {
+    throw new WebhookVerificationError(
+      "Orange Money webhook payload is missing a transaction identifier",
+    );
+  }
+  const status = mapOrangeStatus(rawStatus);
+  const amountVal = root["amount"];
+  const amount =
+    amountVal !== undefined && amountVal !== null && String(amountVal).trim()
+      ? String(amountVal).trim()
+      : null;
+  const currencyVal = root["currency"];
+  const currency =
+    typeof currencyVal === "string" && currencyVal.trim()
+      ? currencyVal.trim().toUpperCase()
+      : null;
+  return new PaymentResult({
+    provider: "orange_money",
+    referenceId: resolvedRef,
+    status,
+    amount,
+    currency,
+    providerTransactionId: txnid,
+    externalId: orderId,
+    rawStatus,
+    source: ObservationSource.WEBHOOK,
+    finality: orangeFinality(status, ObservationSource.WEBHOOK),
+    supportsStatusPolling: true,
+    raw: root,
+  });
 }
 
 function parseOrangeToken(raw: Record<string, unknown>): [string, number] {
@@ -632,6 +719,10 @@ export class OrangeMoneyProvider implements PaymentProvider {
       currency: request.currency,
       externalId: orderId,
       checkoutUrl: typeof res["payment_url"] === "string" ? res["payment_url"] : null,
+      rawStatus: "INITIATED",
+      source: ObservationSource.INITIATION,
+      finality: StatusFinality.NON_FINAL,
+      supportsStatusPolling: true,
       raw: res,
     });
   }
@@ -677,14 +768,20 @@ export class OrangeMoneyProvider implements PaymentProvider {
     const rawTxnId = res["txnid"];
     const providerTransactionId =
       typeof rawTxnId === "string" && rawTxnId.trim() ? rawTxnId.trim() : null;
+    const rawStatus = String(res["status"] ?? "PENDING").trim() || "PENDING";
+    const status = mapOrangeStatus(rawStatus);
     return new PaymentResult({
       provider: this.name,
       referenceId,
-      status: mapOrangeStatus(String(res["status"] ?? "PENDING")),
+      status,
       amount: resolvedAmount,
       currency: resolvedCurrency ?? null,
       providerTransactionId,
       externalId: resolvedOrderId,
+      rawStatus,
+      source: ObservationSource.POLL,
+      finality: orangeFinality(status, ObservationSource.POLL),
+      supportsStatusPolling: true,
       raw: res,
     });
   }

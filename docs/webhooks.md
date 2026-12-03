@@ -112,3 +112,26 @@ verifyStaticTokenWebhookRequest({
   provider: "flutterwave",
 });
 ```
+
+## Parsing webhooks into `PaymentResult`
+
+After verifying the authenticity of an inbound webhook request, map the payload for any of the 7 built-in rails into the same canonical `PaymentResult` and `NormalizedStatus` enum with `parseWebhook()` (or `router.parseWebhook()`):
+
+```ts
+import { NormalizedStatus, parseWebhook } from "js-momo-sdk";
+
+const airtelEvent = parseWebhook("airtel_money", {
+  transaction: {
+    id: "tx-ug-1001",
+    status_code: "TS",
+    airtel_money_id: "MP260101.1234.C00001",
+    message: "Paid UGX 5,000",
+  },
+});
+
+if (airtelEvent.status === NormalizedStatus.SUCCEEDED && airtelEvent.isFinal()) {
+  console.log(airtelEvent.referenceId, airtelEvent.providerTransactionId);
+}
+```
+
+You can pass a decoded JSON object, a JSON string, or raw verified UTF-8 `Uint8Array` / `Buffer` bytes directly from `verifyRawWebhookRequest()` or `verifyWebWebhookRequest()` into `parseWebhook()`. See [Multi-provider orchestration](providers.md#status-finality-re-querying-and-late-settlement-reconciliation) for reconciling webhook observations against earlier polled snapshots.

@@ -31,6 +31,10 @@ export interface PaymentProvider {
     options?: ProviderStatusOptions,
   ): Promise<PaymentResult>;
   getBalance(options?: ProviderBalanceOptions): Promise<BalanceResult>;
+  parseWebhook?(
+    payload: Record<string, unknown>,
+    options?: { referenceId?: string | null },
+  ): PaymentResult;
   close?(): void | Promise<void>;
 }
 

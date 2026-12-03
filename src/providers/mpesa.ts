@@ -31,8 +31,10 @@ import type {
 import type { BalanceResult, DisbursementRequest, PaymentRequest } from "./models.js";
 import {
   NormalizedStatus,
+  ObservationSource,
   PaymentResult,
   ProviderCapabilities,
+  StatusFinality,
   validateOperationKind,
 } from "./models.js";
 
@@ -373,6 +375,7 @@ export interface MpesaStkQueryResponse {
   readonly checkoutRequestId: string;
   readonly resultCode: string | number | null;
   readonly resultDesc: string;
+  readonly errorCode?: string | null;
 }
 
 export interface MpesaB2CResponse {
@@ -668,16 +671,19 @@ export class MpesaClient {
           checkoutRequestId: cleanedId,
           resultCode: null,
           resultDesc: err.reason || "The transaction is being processed",
+          errorCode: "500.001.1001",
         });
       }
       throw err;
     }
     const raw = parseJsonObject(response, cleanedId);
     const rc = raw["ResultCode"];
+    const errCode = raw["errorCode"];
     return Object.freeze({
       checkoutRequestId: strOrEmpty(raw["CheckoutRequestID"]),
       resultCode: typeof rc === "string" || typeof rc === "number" ? rc : null,
       resultDesc: strOrEmpty(raw["ResultDesc"]),
+      errorCode: typeof errCode === "string" && errCode.trim() ? errCode.trim() : null,
     });
   }
 
@@ -1060,8 +1066,20 @@ function readNamedValues(
   return out;
 }
 
+const MPESA_DEFINITIVE_FAILURE_CODES = new Set([
+  "1",
+  "1025",
+  "1032",
+  "1036",
+  "2001",
+  "2006",
+]);
+
 /** Parse a Safaricom Daraja STK Push callback payload (`Body.stkCallback`) into a `PaymentResult`. */
-export function parseMpesaStkCallback(body: unknown): PaymentResult {
+export function parseMpesaStkCallback(
+  body: unknown,
+  options: { referenceId?: string | null } = {},
+): PaymentResult {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw new WebhookVerificationError(
       "M-Pesa STK callback body must be a JSON object",
@@ -1081,11 +1099,11 @@ export function parseMpesaStkCallback(body: unknown): PaymentResult {
   const cb = cbObj as Record<string, unknown>;
   const checkoutRequestId = strOrEmpty(cb["CheckoutRequestID"]).trim();
   const merchantRequestId = strOrEmpty(cb["MerchantRequestID"]).trim();
+  const fallbackRef =
+    typeof options.referenceId === "string" ? options.referenceId.trim() : "";
+  const resolvedRef = checkoutRequestId || merchantRequestId || fallbackRef;
   const rawCode = cb["ResultCode"];
-  if (
-    (!checkoutRequestId && !merchantRequestId) ||
-    (typeof rawCode !== "number" && typeof rawCode !== "string")
-  ) {
+  if (!resolvedRef || (typeof rawCode !== "number" && typeof rawCode !== "string")) {
     throw new WebhookVerificationError(
       "M-Pesa STK callback is missing CheckoutRequestID or ResultCode",
     );
@@ -1100,8 +1118,12 @@ export function parseMpesaStkCallback(body: unknown): PaymentResult {
   const receiptVal = items["MpesaReceiptNumber"];
   return new PaymentResult({
     provider: "mpesa",
-    referenceId: checkoutRequestId || merchantRequestId,
-    status: code === "0" ? NormalizedStatus.SUCCEEDED : NormalizedStatus.FAILED,
+    referenceId: resolvedRef,
+    status: !code
+      ? NormalizedStatus.PENDING
+      : code === "0"
+        ? NormalizedStatus.SUCCEEDED
+        : NormalizedStatus.FAILED,
     amount:
       typeof amountVal === "number" || typeof amountVal === "string"
         ? String(amountVal)
@@ -1111,12 +1133,19 @@ export function parseMpesaStkCallback(body: unknown): PaymentResult {
       typeof receiptVal === "string" && receiptVal.trim() ? receiptVal.trim() : null,
     externalId: merchantRequestId || null,
     reason: strOrEmpty(cb["ResultDesc"]) || null,
+    rawStatus: code || null,
+    source: ObservationSource.WEBHOOK,
+    finality: code ? StatusFinality.FINAL : StatusFinality.NON_FINAL,
+    supportsStatusPolling: true,
     raw: root,
   });
 }
 
 /** Parse a Safaricom Daraja B2C / Transaction Status callback payload (`Result`) into a `PaymentResult`. */
-export function parseMpesaB2CCallback(body: unknown): PaymentResult {
+export function parseMpesaB2CCallback(
+  body: unknown,
+  options: { referenceId?: string | null } = {},
+): PaymentResult {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw new WebhookVerificationError(
       "M-Pesa B2C callback body must be a JSON object",
@@ -1130,11 +1159,11 @@ export function parseMpesaB2CCallback(body: unknown): PaymentResult {
   const res = resObj as Record<string, unknown>;
   const conversationId = strOrEmpty(res["ConversationID"]).trim();
   const originatorConversationId = strOrEmpty(res["OriginatorConversationID"]).trim();
+  const fallbackRef =
+    typeof options.referenceId === "string" ? options.referenceId.trim() : "";
+  const resolvedRef = conversationId || originatorConversationId || fallbackRef;
   const rawCode = res["ResultCode"];
-  if (
-    (!conversationId && !originatorConversationId) ||
-    (typeof rawCode !== "number" && typeof rawCode !== "string")
-  ) {
+  if (!resolvedRef || (typeof rawCode !== "number" && typeof rawCode !== "string")) {
     throw new WebhookVerificationError(
       "M-Pesa B2C callback is missing ConversationID or ResultCode",
     );
@@ -1149,12 +1178,16 @@ export function parseMpesaB2CCallback(body: unknown): PaymentResult {
           "Value",
         )
       : {};
-  const amountVal = params["TransactionAmount"];
+  const amountVal = params["TransactionAmount"] ?? params["Amount"];
   const receiptVal = params["TransactionReceipt"] ?? res["TransactionID"];
   return new PaymentResult({
     provider: "mpesa",
-    referenceId: conversationId || originatorConversationId,
-    status: code === "0" ? NormalizedStatus.SUCCEEDED : NormalizedStatus.FAILED,
+    referenceId: resolvedRef,
+    status: !code
+      ? NormalizedStatus.PENDING
+      : code === "0"
+        ? NormalizedStatus.SUCCEEDED
+        : NormalizedStatus.FAILED,
     amount:
       typeof amountVal === "number" || typeof amountVal === "string"
         ? String(amountVal)
@@ -1164,8 +1197,41 @@ export function parseMpesaB2CCallback(body: unknown): PaymentResult {
       typeof receiptVal === "string" && receiptVal.trim() ? receiptVal.trim() : null,
     externalId: originatorConversationId || null,
     reason: strOrEmpty(res["ResultDesc"]) || null,
+    rawStatus: code || null,
+    source: ObservationSource.WEBHOOK,
+    finality: code ? StatusFinality.FINAL : StatusFinality.NON_FINAL,
+    supportsStatusPolling: false,
     raw: root,
   });
+}
+
+/** Parse an M-Pesa STK Push or B2C ResultURL webhook payload into a normalized PaymentResult. */
+export function parseMpesaWebhook(
+  payload: unknown,
+  options: { referenceId?: string | null } = {},
+): PaymentResult {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new WebhookVerificationError("M-Pesa webhook payload must be a JSON object");
+  }
+  const root = payload as Record<string, unknown>;
+  const bodyObj = root["Body"];
+  if (
+    bodyObj &&
+    typeof bodyObj === "object" &&
+    !Array.isArray(bodyObj) &&
+    (bodyObj as Record<string, unknown>)["stkCallback"] &&
+    typeof (bodyObj as Record<string, unknown>)["stkCallback"] === "object" &&
+    !Array.isArray((bodyObj as Record<string, unknown>)["stkCallback"])
+  ) {
+    return parseMpesaStkCallback(root, options);
+  }
+  const resObj = root["Result"];
+  if (resObj && typeof resObj === "object" && !Array.isArray(resObj)) {
+    return parseMpesaB2CCallback(root, options);
+  }
+  throw new WebhookVerificationError(
+    "Unrecognized M-Pesa webhook payload: expected 'Body.stkCallback' or 'Result'",
+  );
 }
 
 function mapMpesaQuery(
@@ -1173,16 +1239,33 @@ function mapMpesaQuery(
   result: MpesaStkQueryResponse,
 ): PaymentResult {
   const code = result.resultCode === null ? "" : String(result.resultCode).trim();
-  const status = !code
-    ? NormalizedStatus.PENDING
-    : code === "0"
-      ? NormalizedStatus.SUCCEEDED
-      : NormalizedStatus.FAILED;
+  let status: NormalizedStatus;
+  let finality: StatusFinality;
+  let rawStatus: string | null;
+  if (!code) {
+    status = NormalizedStatus.PENDING;
+    finality = StatusFinality.NON_FINAL;
+    rawStatus = result.errorCode ?? null;
+  } else if (code === "0") {
+    status = NormalizedStatus.SUCCEEDED;
+    finality = StatusFinality.FINAL;
+    rawStatus = code;
+  } else {
+    status = NormalizedStatus.FAILED;
+    finality = MPESA_DEFINITIVE_FAILURE_CODES.has(code)
+      ? StatusFinality.FINAL
+      : StatusFinality.PROVISIONAL;
+    rawStatus = code;
+  }
   return new PaymentResult({
     provider: "mpesa",
     referenceId,
     status,
     reason: result.resultDesc || null,
+    rawStatus,
+    source: ObservationSource.POLL,
+    finality,
+    supportsStatusPolling: true,
     raw: { ...result },
   });
 }
@@ -1218,15 +1301,23 @@ export class MpesaProvider implements PaymentProvider {
       transactionDesc: txDesc,
       callbackUrl: request.callbackUrl,
     });
+    const status =
+      res.responseCode === "0" ? NormalizedStatus.PENDING : NormalizedStatus.FAILED;
     return new PaymentResult({
       provider: this.name,
       referenceId: res.checkoutRequestId || res.merchantRequestId,
-      status:
-        res.responseCode === "0" ? NormalizedStatus.PENDING : NormalizedStatus.FAILED,
+      status,
       amount: request.amount,
       currency: request.currency,
       externalId: request.externalId || null,
       reason: res.responseDescription || null,
+      rawStatus: res.responseCode || null,
+      source: ObservationSource.INITIATION,
+      finality:
+        status === NormalizedStatus.PENDING
+          ? StatusFinality.NON_FINAL
+          : StatusFinality.FINAL,
+      supportsStatusPolling: status === NormalizedStatus.PENDING,
       raw: { ...res },
     });
   }
@@ -1245,15 +1336,23 @@ export class MpesaProvider implements PaymentProvider {
       callbackUrl: request.callbackUrl,
       originatorConversationId: request.referenceId,
     });
+    const status =
+      res.responseCode === "0" ? NormalizedStatus.PENDING : NormalizedStatus.FAILED;
     return new PaymentResult({
       provider: this.name,
       referenceId: res.conversationId || res.originatorConversationId,
-      status:
-        res.responseCode === "0" ? NormalizedStatus.PENDING : NormalizedStatus.FAILED,
+      status,
       amount: request.amount,
       currency: request.currency,
       externalId: request.externalId || null,
       reason: res.responseDescription || null,
+      rawStatus: res.responseCode || null,
+      source: ObservationSource.INITIATION,
+      finality:
+        status === NormalizedStatus.PENDING
+          ? StatusFinality.NON_FINAL
+          : StatusFinality.FINAL,
+      supportsStatusPolling: false,
       raw: { ...res },
     });
   }

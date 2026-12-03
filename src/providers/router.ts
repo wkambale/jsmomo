@@ -6,6 +6,7 @@ import {
   JsMomoSDKError,
   JsMomoSDKServerError,
   MissingCredentialsError,
+  WebhookVerificationError,
 } from "../exceptions.js";
 import {
   detectCarrierFromMsisdn,
@@ -13,23 +14,114 @@ import {
   validateAirtelReferenceId,
   validateReferenceId,
 } from "../utils.js";
+import { parseAirtelWebhook } from "./airtel.js";
 import type {
   PaymentProvider,
   ProviderBalanceOptions,
   ProviderStatusOptions,
 } from "./base.js";
 import { isPaymentProvider } from "./base.js";
+import { parseFlutterwaveWebhook } from "./flutterwave.js";
 import type {
   BalanceResult,
   DisbursementRequest,
   OperationKind,
   PaymentRequest,
-  PaymentResult,
 } from "./models.js";
-import { validateOperationKind } from "./models.js";
+import { PaymentResult, validateOperationKind } from "./models.js";
+import { parseMpesaWebhook } from "./mpesa.js";
+import { parseMtnWebhook } from "./mtn.js";
+import { parseOrangeWebhook } from "./orange.js";
+import { parsePaystackWebhook } from "./paystack.js";
+import { parseWaveWebhook } from "./wave.js";
 
 const SAFE_ROUTER_REF_RE = /^[A-Za-z0-9._-]{1,128}$/;
 const PAYSTACK_TRANSFER_REF_RE = /^[a-z0-9_-]{16,50}$/;
+
+export interface ParseWebhookOptions {
+  readonly referenceId?: string | null;
+}
+
+type WebhookParserFn = (
+  payload: unknown,
+  options?: ParseWebhookOptions,
+) => PaymentResult;
+
+const BUILTIN_WEBHOOK_PARSERS: Record<string, WebhookParserFn> = {
+  mtn: parseMtnWebhook,
+  mtn_momo: parseMtnWebhook,
+  airtel: parseAirtelWebhook,
+  airtel_money: parseAirtelWebhook,
+  mpesa: parseMpesaWebhook,
+  m_pesa: parseMpesaWebhook,
+  safaricom_mpesa: parseMpesaWebhook,
+  wave: parseWaveWebhook,
+  paystack: parsePaystackWebhook,
+  flutterwave: parseFlutterwaveWebhook,
+  flw: parseFlutterwaveWebhook,
+  orange: parseOrangeWebhook,
+  orange_money: parseOrangeWebhook,
+};
+
+function coerceWebhookPayloadObject(
+  payload: Record<string, unknown> | Uint8Array | Buffer | string,
+): Record<string, unknown> {
+  if (payload instanceof Uint8Array) {
+    let decoded: string;
+    try {
+      decoded = new TextDecoder("utf-8", { fatal: true }).decode(payload);
+    } catch {
+      throw new WebhookVerificationError("Webhook payload must be valid UTF-8 JSON");
+    }
+    return parseWebhookJsonString(decoded);
+  }
+  if (typeof payload === "string") {
+    return parseWebhookJsonString(payload);
+  }
+  if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+    return payload;
+  }
+  throw new WebhookVerificationError(
+    "Webhook payload must be a JSON object, UTF-8 bytes, or JSON string",
+  );
+}
+
+function parseWebhookJsonString(decoded: string): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(decoded);
+  } catch {
+    throw new WebhookVerificationError("Webhook payload is not valid JSON");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new WebhookVerificationError("Webhook payload must decode to a JSON object");
+  }
+  return parsed as Record<string, unknown>;
+}
+
+/**
+ * Parse a provider webhook payload into a normalized PaymentResult.
+ *
+ * Supports all seven built-in rails (mtn_momo, airtel_money, mpesa, wave,
+ * paystack, flutterwave, orange_money) as well as common short aliases
+ * (mtn, airtel, m_pesa, safaricom_mpesa, flw, orange).
+ */
+export function parseWebhook(
+  provider: string,
+  payload: Record<string, unknown> | Uint8Array | Buffer | string,
+  options: ParseWebhookOptions = {},
+): PaymentResult {
+  if (typeof provider !== "string" || !provider.trim()) {
+    throw new RangeError("provider must be a non-empty string");
+  }
+  const key = provider.trim().toLowerCase().replace(/-/g, "_");
+  const parser = BUILTIN_WEBHOOK_PARSERS[key];
+  if (!parser) {
+    throw new JsMomoSDKError(`Unsupported webhook provider: ${provider}`);
+  }
+  const body = coerceWebhookPayloadObject(payload);
+  return parser(body, options);
+}
 
 function deterministicUuidV4(seed: string): string {
   const bytes = Buffer.from(createHash("sha256").update(seed).digest().subarray(0, 16));
@@ -503,6 +595,26 @@ export class PaymentRouter {
     const target = this.get(options.provider);
     ensureBalanceSupported(target, options.provider, kind);
     return target.getBalance({ kind, currency: options.currency });
+  }
+
+  /** Parse an incoming webhook payload for provider into a normalized PaymentResult. */
+  public parseWebhook(
+    provider: string,
+    payload: Record<string, unknown> | Uint8Array | Buffer | string,
+    options: ParseWebhookOptions = {},
+  ): PaymentResult {
+    const registered = this.providers.get(provider);
+    if (registered && typeof registered.parseWebhook === "function") {
+      const body = coerceWebhookPayloadObject(payload);
+      const parsed = registered.parseWebhook(body, options);
+      if (!(parsed instanceof PaymentResult)) {
+        throw new JsMomoSDKError(
+          `Custom provider '${provider}' parseWebhook must return PaymentResult`,
+        );
+      }
+      return parsed;
+    }
+    return parseWebhook(provider, payload, options);
   }
 
   public async close(): Promise<void> {

@@ -1,7 +1,9 @@
 import type { JsMomoSDK } from "../client.js";
+import { WebhookVerificationError } from "../exceptions.js";
 import type { TransactionResult } from "../models.js";
 import { TransactionStatus } from "../models.js";
 import { generateReferenceId } from "../utils.js";
+import { WebhookHandler } from "../webhooks.js";
 import type {
   PaymentProvider,
   ProviderBalanceOptions,
@@ -10,8 +12,10 @@ import type {
 import type { BalanceResult, DisbursementRequest, PaymentRequest } from "./models.js";
 import {
   NormalizedStatus,
+  ObservationSource,
   PaymentResult,
   ProviderCapabilities,
+  StatusFinality,
   validateOperationKind,
 } from "./models.js";
 
@@ -20,6 +24,13 @@ const MTN_STATUS_MAP: Record<TransactionStatus, NormalizedStatus> = {
   [TransactionStatus.SUCCESSFUL]: NormalizedStatus.SUCCEEDED,
   [TransactionStatus.FAILED]: NormalizedStatus.FAILED,
 };
+
+const MTN_PROVISIONAL_FAILURE_REASONS = new Set([
+  "INTERNAL_PROCESSING_ERROR",
+  "RESOURCE_TEMPORARILY_UNAVAILABLE",
+  "SERVICE_UNAVAILABLE",
+  "TIMEOUT",
+]);
 
 const MTN_CAPABILITIES = new ProviderCapabilities({
   providerId: "mtn_momo",
@@ -44,17 +55,49 @@ const MTN_CAPABILITIES = new ProviderCapabilities({
   ],
 });
 
-function mapMtnResult(referenceId: string, result: TransactionResult): PaymentResult {
+function mtnFinality(
+  status: NormalizedStatus,
+  reason: string | null,
+  source: ObservationSource,
+): StatusFinality {
+  if (status === NormalizedStatus.INITIATED || status === NormalizedStatus.PENDING) {
+    return StatusFinality.NON_FINAL;
+  }
+  if (
+    status === NormalizedStatus.FAILED &&
+    source !== ObservationSource.WEBHOOK &&
+    reason !== null &&
+    MTN_PROVISIONAL_FAILURE_REASONS.has(reason.trim().toUpperCase())
+  ) {
+    return StatusFinality.PROVISIONAL;
+  }
+  return StatusFinality.FINAL;
+}
+
+function mapMtnResult(
+  referenceId: string,
+  result: TransactionResult,
+  options: {
+    source?: ObservationSource;
+    rawOverride?: Record<string, unknown>;
+  } = {},
+): PaymentResult {
+  const source = options.source ?? ObservationSource.POLL;
+  const status = MTN_STATUS_MAP[result.status];
   return new PaymentResult({
     provider: "mtn_momo",
     referenceId,
-    status: MTN_STATUS_MAP[result.status],
+    status,
     amount: result.amount,
     currency: result.currency,
     providerTransactionId: result.financialTransactionId,
     externalId: result.externalId,
     reason: result.reason,
-    raw: {
+    rawStatus: result.status,
+    source,
+    finality: mtnFinality(status, result.reason, source),
+    supportsStatusPolling: true,
+    raw: options.rawOverride ?? {
       financialTransactionId: result.financialTransactionId,
       externalId: result.externalId,
       amount: result.amount,
@@ -62,6 +105,32 @@ function mapMtnResult(referenceId: string, result: TransactionResult): PaymentRe
       status: result.status,
       reason: result.reason,
     },
+  });
+}
+
+/** Parse an MTN MoMo webhook callback payload into a normalized PaymentResult. */
+export function parseMtnWebhook(
+  payload: unknown,
+  options: { referenceId?: string | null } = {},
+): PaymentResult {
+  const tx = WebhookHandler.parseTransactionNotification(payload);
+  const root = payload as Record<string, unknown>;
+  const rawRef =
+    options.referenceId ??
+    root["referenceId"] ??
+    root["reference_id"] ??
+    tx.externalId ??
+    tx.financialTransactionId;
+  const resolvedRef =
+    rawRef !== undefined && rawRef !== null ? String(rawRef).trim() : "";
+  if (!resolvedRef) {
+    throw new WebhookVerificationError(
+      "MTN webhook payload is missing a transaction identifier",
+    );
+  }
+  return mapMtnResult(resolvedRef, tx, {
+    source: ObservationSource.WEBHOOK,
+    rawOverride: root,
   });
 }
 
@@ -95,6 +164,10 @@ export class MtnMomoProvider implements PaymentProvider {
       amount: request.amount,
       currency: request.currency,
       externalId: extId,
+      rawStatus: "PENDING",
+      source: ObservationSource.INITIATION,
+      finality: StatusFinality.NON_FINAL,
+      supportsStatusPolling: true,
     });
   }
 
@@ -118,6 +191,10 @@ export class MtnMomoProvider implements PaymentProvider {
       amount: request.amount,
       currency: request.currency,
       externalId: extId,
+      rawStatus: "PENDING",
+      source: ObservationSource.INITIATION,
+      finality: StatusFinality.NON_FINAL,
+      supportsStatusPolling: true,
     });
   }
 

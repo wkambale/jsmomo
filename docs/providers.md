@@ -110,7 +110,94 @@ await router.close();
 When `fallback: true` is set on `router.collect()` or `router.disburse()`:
 
 - By default, `PaymentRouter` only fails over on **unambiguous pre-flight failures** (`AuthenticationError` and `MissingCredentialsError`) so an ambiguous HTTP `5xx` cannot double-charge a subscriber across two rails.
-- If your ledger reconciles across rails, pass `allowAmbiguousWriteFallback: true`. `PaymentRouter` pre-generates a shared `referenceId` before attempting the first rail, records `priorFailedAttempts` on the winning `PaymentResult.raw`, and attaches `attemptedReferences` to the thrown error if every rail fails.
+- If your ledger reconciles across rails, pass `allowAmbiguousWriteFallback: true`. `PaymentRouter` pre-generates a shared `referenceId` before attempting the first rail, adapts the reference deterministically for each candidate rail via `deriveCandidateReferenceId()`, records `priorFailedAttempts` on the winning `PaymentResult.raw`, and attaches `attemptedReferences` to the thrown error if every rail fails.
+
+## Status finality, re-querying, and late-settlement reconciliation
+
+`js-momo-sdk` stays strictly stateless (no database or ledger inside the library), while giving applications explicit finality and provenance metadata on every `PaymentResult`:
+
+- `status`: canonical `NormalizedStatus` (`INITIATED`, `PENDING`, `SUCCEEDED`, `FAILED`, `EXPIRED`, `REVERSED`).
+- `rawStatus`: original provider status or result code preserved alongside the normalized enum.
+- `source`: `ObservationSource` (`INITIATION`, `POLL`, `WEBHOOK`).
+- `finality`: `StatusFinality` (`NON_FINAL`, `PROVISIONAL`, `FINAL`).
+- `supportsStatusPolling`: `false` for webhook-only flows such as M-Pesa B2C disbursements.
+- `observedAt`: UTC `Date` recording when the snapshot was constructed.
+- Helpers: `isFinal()`, `canStillChange()`, `shouldRequery()` (`canStillChange() && supportsStatusPolling`), and `isReversed()`.
+
+### Per-rail finality and re-query behavior
+
+| Rail | Non-final (`NON_FINAL`) | Provisional (`PROVISIONAL`) | Final (`FINAL`) | Re-query (`shouldRequery()`) |
+| --- | --- | --- | --- | --- |
+| MTN MoMo | Initiation, `PENDING` | Transient server failure reasons on poll (`INTERNAL_PROCESSING_ERROR`, `TIMEOUT`, `SERVICE_UNAVAILABLE`, `RESOURCE_TEMPORARILY_UNAVAILABLE`) | `SUCCESSFUL`, definitive `FAILED`, confirmed webhooks | `true` while non-final or provisional |
+| Airtel Money | Initiation, `TIP`, `PENDING`, `INITIATED`, `02`, `TA`, `AMBIGUOUS` | `EXPIRED` or `TE` on poll, unrecognized carrier codes, envelope errors without terminal transaction status | `TS`/`SUCCESS`/`SUCCESSFUL`, `TR`/`REVERSED`, definitive `TF`/`FAILED` | `true` while non-final or provisional |
+| M-Pesa (Daraja) | STK Push initiation, STK query `500.001.1001` or blank `ResultCode`, B2C initiation | Transient or unconfirmed STK query `ResultCode` values on poll (for example `1037`, `17`, `1001`) | `ResultCode === "0"`, definitive STK rejections (`1`, `1025`, `1032`, `1036`, `2001`, `2006`), STK and B2C webhooks | `true` for STK polls; **`false` for B2C** (await `ResultURL` webhook) |
+| Wave | Initiation, `processing` | `checkout_status === "expired"` on poll (late payment can still win) | `succeeded`, `reversed`, `failed`, confirmed webhooks | `true` while non-final or provisional |
+| Paystack | Initiation, `pending`, `ongoing`, `queued`, `otp` | `abandoned` (`NormalizedStatus.EXPIRED`) | `success`, `reversed`, `failed`, `rejected`, `blocked` | `true` while non-final or provisional |
+| Flutterwave | Initiation, `pending`, `new` | N/A | `successful`, `completed`, `reversed`, `failed`, `cancelled` | `true` while non-final |
+| Orange Money | Initiation, `INITIATED`, `PENDING` | `EXPIRED` on poll | `SUCCESS`, `FAILED`, `CANCELLED`, confirmed webhooks | `true` while non-final or provisional |
+
+### Reconciling late settlements and cross-rail failover
+
+Use `reconcileStatus(previous, incoming)` to classify updates on the same rail without coupling the SDK to a database, and `reconcileMultiRail(primary, priorAttempts)` when reconciling `allowAmbiguousWriteFallback: true` failover attempts:
+
+```ts
+import {
+  NormalizedStatus,
+  ObservationSource,
+  PaymentResult,
+  StatusFinality,
+  TransitionKind,
+  parseWebhook,
+  reconcileMultiRail,
+  reconcileStatus,
+} from "js-momo-sdk";
+
+// Example 1: Rail reported a provisional failure on poll, then settled via webhook
+const polledFailed = new PaymentResult({
+  provider: "mpesa",
+  referenceId: "ws_CO_191220191020363925",
+  status: NormalizedStatus.FAILED,
+  rawStatus: "1037",
+  source: ObservationSource.POLL,
+  finality: StatusFinality.PROVISIONAL,
+});
+console.log(polledFailed.canStillChange(), polledFailed.shouldRequery());
+
+const settledWebhook = parseWebhook("mpesa", {
+  Body: {
+    stkCallback: {
+      MerchantRequestID: "29115-34620561-1",
+      CheckoutRequestID: "ws_CO_191220191020363925",
+      ResultCode: 0,
+      ResultDesc: "The service request is processed successfully.",
+    },
+  },
+});
+const transition = reconcileStatus(polledFailed, settledWebhook);
+if (transition.transition === TransitionKind.LATE_SETTLEMENT) {
+  console.log(transition.effectiveStatus, transition.requiresReconciliation);
+}
+
+// Example 2: Cross-rail failover where both the prior failed rail and fallback settled
+const rail1Late = new PaymentResult({
+  provider: "mtn_momo",
+  referenceId: "ref-rail-1",
+  status: NormalizedStatus.SUCCEEDED,
+  source: ObservationSource.WEBHOOK,
+  finality: StatusFinality.FINAL,
+});
+const rail2Primary = new PaymentResult({
+  provider: "airtel_money",
+  referenceId: "ref-rail-2",
+  status: NormalizedStatus.SUCCEEDED,
+  source: ObservationSource.POLL,
+  finality: StatusFinality.FINAL,
+});
+const multi = reconcileMultiRail(rail2Primary, [rail1Late]);
+console.log(multi.hasDoubleSettlement, multi.requiresReconciliation);
+```
+
+Pass `waitForFinal: true` to `waitForSettlement()` to keep polling across provisional states (while stopping immediately on webhook-only flows where `supportsStatusPolling` is `false`).
 
 ## Orange Money context store
 

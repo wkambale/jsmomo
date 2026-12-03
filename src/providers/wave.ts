@@ -35,8 +35,10 @@ import type {
 import type { BalanceResult, DisbursementRequest, PaymentRequest } from "./models.js";
 import {
   NormalizedStatus,
+  ObservationSource,
   PaymentResult,
   ProviderCapabilities,
+  StatusFinality,
   validateOperationKind,
 } from "./models.js";
 
@@ -679,6 +681,197 @@ export class WaveClient {
   }
 }
 
+function waveFinality(
+  status: NormalizedStatus,
+  source: ObservationSource,
+): StatusFinality {
+  if (status === NormalizedStatus.INITIATED || status === NormalizedStatus.PENDING) {
+    return StatusFinality.NON_FINAL;
+  }
+  if (status === NormalizedStatus.EXPIRED && source !== ObservationSource.WEBHOOK) {
+    return StatusFinality.PROVISIONAL;
+  }
+  return StatusFinality.FINAL;
+}
+
+function mapWaveSessionToResult(
+  provider: string,
+  session: WaveCheckoutSession,
+  source: ObservationSource = ObservationSource.POLL,
+): PaymentResult {
+  const status = mapWaveSessionStatus(session);
+  const rawStatus =
+    status === NormalizedStatus.EXPIRED &&
+    session.checkoutStatus.trim().toLowerCase() === "expired"
+      ? session.checkoutStatus
+      : session.paymentStatus || session.checkoutStatus || null;
+  return new PaymentResult({
+    provider,
+    referenceId: session.id,
+    status,
+    amount: session.amount,
+    currency: session.currency,
+    externalId: session.clientReference,
+    providerTransactionId: session.transactionId,
+    checkoutUrl: session.waveLaunchUrl,
+    reason: extractWaveError(session.lastPaymentError),
+    rawStatus,
+    source,
+    finality: waveFinality(status, source),
+    supportsStatusPolling: true,
+    raw: { ...session },
+  });
+}
+
+function mapWavePayoutToResult(
+  provider: string,
+  payout: WavePayoutResponse,
+  source: ObservationSource = ObservationSource.POLL,
+): PaymentResult {
+  const status = mapWaveStatus(payout.status);
+  return new PaymentResult({
+    provider,
+    referenceId: payout.id,
+    status,
+    amount: payout.receiveAmount,
+    currency: payout.currency,
+    externalId: payout.clientReference,
+    providerTransactionId: payout.transactionId,
+    reason: extractWaveError(payout.payoutError),
+    rawStatus: payout.status || null,
+    source,
+    finality: waveFinality(status, source),
+    supportsStatusPolling: true,
+    raw: { ...payout },
+  });
+}
+
+const WAVE_EVENT_STATUS_MAP: Record<string, NormalizedStatus> = {
+  "checkout.session.completed": NormalizedStatus.SUCCEEDED,
+  "checkout.session.expired": NormalizedStatus.EXPIRED,
+  "checkout.session.payment_failed": NormalizedStatus.FAILED,
+  "checkout.session.refunded": NormalizedStatus.REVERSED,
+  "b2b.payment_received": NormalizedStatus.SUCCEEDED,
+  "b2b.payment_failed": NormalizedStatus.FAILED,
+  "merchant.payment_received": NormalizedStatus.SUCCEEDED,
+  "payout.succeeded": NormalizedStatus.SUCCEEDED,
+  "payout.completed": NormalizedStatus.SUCCEEDED,
+  "payout.failed": NormalizedStatus.FAILED,
+  "payout.reversed": NormalizedStatus.REVERSED,
+};
+
+/** Parse a Wave webhook event payload into a normalized PaymentResult. */
+export function parseWaveWebhook(
+  payload: unknown,
+  options: { referenceId?: string | null } = {},
+): PaymentResult {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new WebhookVerificationError("Wave webhook payload must be a JSON object");
+  }
+  const root = payload as Record<string, unknown>;
+  const eventType =
+    typeof root["type"] === "string" ? root["type"].trim().toLowerCase() : "";
+  const dataObj = root["data"];
+  if (!dataObj || typeof dataObj !== "object" || Array.isArray(dataObj)) {
+    throw new WebhookVerificationError("Wave webhook payload missing 'data' object");
+  }
+  const data = dataObj as Record<string, unknown>;
+  const rawPaymentStatus =
+    typeof data["payment_status"] === "string" ? data["payment_status"].trim() : "";
+  const rawCheckoutStatus =
+    typeof data["checkout_status"] === "string" ? data["checkout_status"].trim() : "";
+  const rawPayoutStatus =
+    typeof data["status"] === "string" ? data["status"].trim() : "";
+
+  let status: NormalizedStatus;
+  let rawStatus: string;
+  if (rawPaymentStatus || rawCheckoutStatus) {
+    const mappedPay = rawPaymentStatus
+      ? mapWaveStatus(rawPaymentStatus)
+      : NormalizedStatus.PENDING;
+    if (
+      mappedPay === NormalizedStatus.SUCCEEDED ||
+      mappedPay === NormalizedStatus.REVERSED
+    ) {
+      status = mappedPay;
+      rawStatus = rawPaymentStatus;
+    } else if (rawCheckoutStatus.toLowerCase() === "expired") {
+      status = NormalizedStatus.EXPIRED;
+      rawStatus = rawCheckoutStatus;
+    } else if (rawPaymentStatus) {
+      status = mappedPay;
+      rawStatus = rawPaymentStatus;
+    } else {
+      status = mapWaveStatus(rawCheckoutStatus);
+      rawStatus = rawCheckoutStatus;
+    }
+  } else if (rawPayoutStatus) {
+    status = mapWaveStatus(rawPayoutStatus);
+    rawStatus = rawPayoutStatus;
+  } else if (eventType in WAVE_EVENT_STATUS_MAP) {
+    status = WAVE_EVENT_STATUS_MAP[eventType]!;
+    rawStatus = eventType;
+  } else {
+    throw new WebhookVerificationError(
+      "Wave webhook payload missing recognizable status or event type",
+    );
+  }
+
+  const rawRef =
+    options.referenceId ?? data["id"] ?? data["client_reference"] ?? root["id"];
+  const resolvedRef =
+    rawRef !== undefined && rawRef !== null ? String(rawRef).trim() : "";
+  if (!resolvedRef) {
+    throw new WebhookVerificationError(
+      "Wave webhook payload is missing a transaction identifier",
+    );
+  }
+
+  const amountVal = data["amount"] ?? data["receive_amount"];
+  const amount =
+    amountVal !== undefined && amountVal !== null ? String(amountVal) : null;
+  const currencyVal = data["currency"];
+  const currency =
+    typeof currencyVal === "string" && currencyVal.trim()
+      ? currencyVal.trim().toUpperCase()
+      : null;
+  const clientRef =
+    typeof data["client_reference"] === "string" && data["client_reference"].trim()
+      ? data["client_reference"].trim()
+      : null;
+  const txId =
+    typeof data["transaction_id"] === "string" && data["transaction_id"].trim()
+      ? data["transaction_id"].trim()
+      : null;
+  const launchUrl =
+    typeof data["wave_launch_url"] === "string" && data["wave_launch_url"].trim()
+      ? data["wave_launch_url"].trim()
+      : null;
+  const errObj = data["last_payment_error"] ?? data["payout_error"];
+  const reason =
+    typeof errObj === "string" ||
+    (errObj && typeof errObj === "object" && !Array.isArray(errObj))
+      ? extractWaveError(errObj as Record<string, unknown> | string)
+      : null;
+
+  return new PaymentResult({
+    provider: "wave",
+    referenceId: resolvedRef,
+    status,
+    amount,
+    currency,
+    externalId: clientRef,
+    providerTransactionId: txId,
+    checkoutUrl: launchUrl,
+    reason,
+    rawStatus,
+    source: ObservationSource.WEBHOOK,
+    finality: waveFinality(status, ObservationSource.WEBHOOK),
+    supportsStatusPolling: true,
+    raw: root,
+  });
+}
+
 /** Unified provider adapter for Wave. */
 export class WaveProvider implements PaymentProvider {
   public readonly name = "wave";
@@ -698,18 +891,7 @@ export class WaveProvider implements PaymentProvider {
       successUrl: request.callbackUrl,
       errorUrl: this.client.config.errorUrl ? null : request.callbackUrl,
     });
-    return new PaymentResult({
-      provider: this.name,
-      referenceId: session.id,
-      status: mapWaveSessionStatus(session),
-      amount: session.amount,
-      currency: session.currency,
-      externalId: session.clientReference,
-      providerTransactionId: session.transactionId,
-      checkoutUrl: session.waveLaunchUrl,
-      reason: extractWaveError(session.lastPaymentError),
-      raw: { ...session },
-    });
+    return mapWaveSessionToResult(this.name, session, ObservationSource.INITIATION);
   }
 
   public async disburse(request: DisbursementRequest): Promise<PaymentResult> {
@@ -724,17 +906,7 @@ export class WaveProvider implements PaymentProvider {
       clientReference: request.referenceId ?? (request.externalId || null),
       paymentReason,
     });
-    return new PaymentResult({
-      provider: this.name,
-      referenceId: payout.id,
-      status: mapWaveStatus(payout.status),
-      amount: payout.receiveAmount,
-      currency: payout.currency,
-      externalId: payout.clientReference,
-      providerTransactionId: payout.transactionId,
-      reason: extractWaveError(payout.payoutError),
-      raw: { ...payout },
-    });
+    return mapWavePayoutToResult(this.name, payout, ObservationSource.INITIATION);
   }
 
   public async getStatus(
@@ -760,17 +932,7 @@ export class WaveProvider implements PaymentProvider {
         }
         payout = matches[0]!;
       }
-      return new PaymentResult({
-        provider: this.name,
-        referenceId: payout.id,
-        status: mapWaveStatus(payout.status),
-        amount: payout.receiveAmount,
-        currency: payout.currency,
-        externalId: payout.clientReference,
-        providerTransactionId: payout.transactionId,
-        reason: extractWaveError(payout.payoutError),
-        raw: { ...payout },
-      });
+      return mapWavePayoutToResult(this.name, payout, ObservationSource.POLL);
     }
     let session: WaveCheckoutSession;
     if (cleaned.startsWith("cos-")) {
@@ -785,18 +947,7 @@ export class WaveProvider implements PaymentProvider {
       }
       session = matches[0]!;
     }
-    return new PaymentResult({
-      provider: this.name,
-      referenceId: session.id,
-      status: mapWaveSessionStatus(session),
-      amount: session.amount,
-      currency: session.currency,
-      externalId: session.clientReference,
-      providerTransactionId: session.transactionId,
-      checkoutUrl: session.waveLaunchUrl,
-      reason: extractWaveError(session.lastPaymentError),
-      raw: { ...session },
-    });
+    return mapWaveSessionToResult(this.name, session, ObservationSource.POLL);
   }
 
   public async getBalance(
