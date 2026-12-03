@@ -1,6 +1,6 @@
 # Contributing
 
-Contributions to **JS MoMo SDK** are welcome.
+Contributions to **JS MoMo SDK** are welcome. All contributors and maintainers are expected to follow our [Code of Conduct](https://github.com/wkambale/jsmomo/blob/main/CODE_OF_CONDUCT.md).
 
 ## Development setup
 
