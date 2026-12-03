@@ -295,5 +295,61 @@ describe("Framework webhook adapters", () => {
     expect(fastifyRet).toBe(sentinelReply);
     expect(preCheckEvents).toHaveLength(3);
     expect(preCheckEvents[2]?.verified).toBe(false);
+
+    // Provider "airtel" / "airtel_money" auto-selects base64 HMAC encoding across helpers
+    verifyRawWebhookRequest({
+      rawBody: bodyBuf,
+      headers: { "x-signature": b64Sig },
+      signatureHeaderName: "x-signature",
+      secret,
+      provider: "airtel",
+    });
+
+    const airtelWebReq = new Request("https://app.example.com/webhooks/airtel", {
+      method: "POST",
+      headers: { "x-signature": b64Sig },
+      body: bodyBuf,
+    });
+    const airtelVerified = await verifyWebWebhookRequest(airtelWebReq, {
+      secret,
+      signatureHeaderName: "x-signature",
+      provider: "airtel_money",
+    });
+    expect(Buffer.from(airtelVerified).toString("utf8")).toBe(bodyBuf.toString("utf8"));
+
+    let expressErr: unknown = "unset";
+    const airtelExpress = createExpressWebhookMiddleware({
+      secret,
+      signatureHeaderName: "x-signature",
+      provider: "airtel",
+    });
+    airtelExpress(
+      { headers: { "x-signature": b64Sig }, rawBody: bodyBuf },
+      res,
+      (e) => {
+        expressErr = e;
+      },
+    );
+    expect(expressErr).toBeUndefined();
+
+    const airtelFastify = createFastifyWebhookPreHandler({
+      secret,
+      signatureHeaderName: "x-signature",
+      provider: "airtel-money",
+    });
+    await airtelFastify(
+      { headers: { "x-signature": b64Sig }, rawBody: bodyBuf },
+      { code: () => ({ send: () => undefined }) },
+    );
+
+    // Explicit encoding override still takes precedence over provider default
+    verifyRawWebhookRequest({
+      rawBody: bodyBuf,
+      headers: { "x-signature": sig },
+      signatureHeaderName: "x-signature",
+      secret,
+      provider: "airtel",
+      encoding: "hex",
+    });
   });
 });

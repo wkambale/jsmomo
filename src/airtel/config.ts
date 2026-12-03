@@ -167,12 +167,12 @@ export class AirtelConfig {
   }
 
   public toString(): string {
-    return `AirtelConfig(clientId=${JSON.stringify(this.clientId)}, clientSecret=<redacted>, country=${JSON.stringify(this.country)}, currency=${JSON.stringify(this.currency)}, pin=<redacted>, webhookSecret=<redacted>, environment=${JSON.stringify(this.environment)}, baseUrl=${JSON.stringify(this.baseUrl)}, timeout=${this.timeout})`;
+    return `AirtelConfig(clientId=<redacted>, clientSecret=<redacted>, country=${JSON.stringify(this.country)}, currency=${JSON.stringify(this.currency)}, pin=<redacted>, webhookSecret=<redacted>, environment=${JSON.stringify(this.environment)}, baseUrl=${JSON.stringify(this.baseUrl)}, timeout=${this.timeout})`;
   }
 
   public toJSON(): Record<string, unknown> {
     return {
-      clientId: this.clientId,
+      clientId: "<redacted>",
       clientSecret: "<redacted>",
       country: this.country,
       currency: this.currency,

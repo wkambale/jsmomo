@@ -85,7 +85,7 @@ describe("Permanent SDK Cross-Cutting Invariants", () => {
     const provisioner = mtnSdk.createSandboxProvisioner(nextCanary());
 
     const airtelCfg = new AirtelConfig({
-      clientId: "airtel-client-id",
+      clientId: nextCanary(),
       clientSecret: nextCanary(),
       country: "UG",
       currency: "UGX",
@@ -94,7 +94,7 @@ describe("Permanent SDK Cross-Cutting Invariants", () => {
       webhookSecret: nextCanary(),
     });
     const airtelAuth = new AirtelAuth(
-      "airtel-client-id",
+      nextCanary(),
       nextCanary(),
       "https://openapiuat.airtel.africa",
     );
@@ -163,6 +163,10 @@ describe("Permanent SDK Cross-Cutting Invariants", () => {
       signingSecret: nextCanary(),
       private_key: nextCanary(),
       encryptionKey: nextCanary(),
+      authorization_code: nextCanary(),
+      authorizationCode: nextCanary(),
+      verif_hash: nextCanary(),
+      "verif-hash": nextCanary(),
       "x-key": nextCanary(),
       "x-signature": nextCanary(),
       pay_token: nextCanary(),

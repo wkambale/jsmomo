@@ -7,6 +7,21 @@ export { verifyConstantTimeToken };
 
 export const DEFAULT_MAX_WEBHOOK_BYTES = 1_048_576; // 1 MiB
 const MAX_CONTENT_LENGTH_DIGITS = 20;
+const AIRTEL_WEBHOOK_PROVIDERS: ReadonlySet<string> = new Set([
+  "airtel",
+  "airtel_money",
+]);
+
+function resolveHmacEncoding(
+  encoding: string | undefined,
+  provider: string | undefined,
+): string {
+  if (encoding !== undefined) {
+    return encoding;
+  }
+  const normalizedProvider = (provider ?? "").trim().toLowerCase().replace(/-/g, "_");
+  return AIRTEL_WEBHOOK_PROVIDERS.has(normalizedProvider) ? "base64" : "hex";
+}
 
 export type HeaderBag =
   Headers | Record<string, string | readonly string[] | undefined>;
@@ -169,7 +184,7 @@ export function verifyRawWebhookRequest(options: VerifyRawWebhookOptions): void 
     } else {
       WebhookHandler.verifyHmacSignature(options.rawBody, sigValue, options.secret, {
         algorithm: options.algorithm ?? "sha256",
-        encoding: options.encoding ?? "hex",
+        encoding: resolveHmacEncoding(options.encoding, options.provider),
       });
     }
   } catch (err) {
@@ -308,6 +323,7 @@ export async function verifyWebWebhookRequest(
       replayCheck: options.replayCheck,
       algorithm: options.algorithm,
       encoding: options.encoding,
+      provider: options.provider,
       maxBodyBytes: limit,
       now: options.now,
     });
