@@ -25,12 +25,12 @@ const AIRTEL_COUNTRY_CALLING_CODES: Record<string, string> = {
   ZM: "260",
 };
 
-const AIRTEL_SUCCESS_STATUSES: ReadonlySet<string> = new Set([
+export const AIRTEL_SUCCESS_STATUSES: ReadonlySet<string> = new Set([
   "TS",
   "SUCCESS",
   "SUCCESSFUL",
 ]);
-const AIRTEL_PENDING_STATUSES: ReadonlySet<string> = new Set([
+export const AIRTEL_PENDING_STATUSES: ReadonlySet<string> = new Set([
   "TIP",
   "PENDING",
   "INITIATED",
@@ -38,14 +38,23 @@ const AIRTEL_PENDING_STATUSES: ReadonlySet<string> = new Set([
   "AMBIGUOUS",
   "TA",
 ]);
-const AIRTEL_TERMINAL_FAILURE_STATUSES: ReadonlySet<string> = new Set([
+export const AIRTEL_EXPIRED_STATUSES: ReadonlySet<string> = new Set(["TE", "EXPIRED"]);
+export const AIRTEL_REVERSED_STATUSES: ReadonlySet<string> = new Set([
+  "TR",
+  "REVERSED",
+  "REFUNDED",
+]);
+export const AIRTEL_DEFINITIVE_FAILED_STATUSES: ReadonlySet<string> = new Set([
   "TF",
   "FAILED",
   "FAIL",
   "REJECTED",
   "CANCELLED",
   "CANCELED",
-  "EXPIRED",
+]);
+const AIRTEL_TERMINAL_FAILURE_STATUSES: ReadonlySet<string> = new Set([
+  ...AIRTEL_DEFINITIVE_FAILED_STATUSES,
+  ...AIRTEL_EXPIRED_STATUSES,
 ]);
 
 /** Normalise an MSISDN to Airtel Africa's local subscriber format matching X-Country. */
@@ -262,12 +271,26 @@ export class AirtelTransactionResponse {
     );
   }
 
+  public isExpired(): boolean {
+    if (this.status.success === false) return false;
+    const txStatus = this.normalizedTxStatus();
+    return txStatus !== null && AIRTEL_EXPIRED_STATUSES.has(txStatus);
+  }
+
+  public isReversed(): boolean {
+    if (this.status.success === false) return false;
+    const txStatus = this.normalizedTxStatus();
+    return txStatus !== null && AIRTEL_REVERSED_STATUSES.has(txStatus);
+  }
+
   public isFailed(): boolean {
     if (this.status.success === false) return true;
     const txStatus = this.normalizedTxStatus();
     if (txStatus !== null) {
       return (
-        !AIRTEL_SUCCESS_STATUSES.has(txStatus) && !AIRTEL_PENDING_STATUSES.has(txStatus)
+        !AIRTEL_SUCCESS_STATUSES.has(txStatus) &&
+        !AIRTEL_PENDING_STATUSES.has(txStatus) &&
+        !AIRTEL_REVERSED_STATUSES.has(txStatus)
       );
     }
     return !(

@@ -986,6 +986,7 @@ export interface WaitForSettlementOptions {
   sleepFn?: (seconds: number) => Promise<void>;
   raiseOnFailed?: boolean;
   referenceId?: string | null;
+  waitForFinal?: boolean;
 }
 
 interface PollableResult {
@@ -995,6 +996,7 @@ interface PollableResult {
   externalId?: string | null;
   isPending?: () => boolean;
   isFailed?: () => boolean;
+  shouldRequery?: () => boolean;
 }
 
 function validatePollingParams(
@@ -1028,6 +1030,13 @@ function isResultPending(result: PollableResult): boolean {
     typeof result.status === "string" &&
     result.status.trim().toUpperCase() === "PENDING"
   );
+}
+
+function shouldContinuePolling(result: PollableResult, waitForFinal: boolean): boolean {
+  if (waitForFinal && typeof result.shouldRequery === "function") {
+    return Boolean(result.shouldRequery());
+  }
+  return isResultPending(result);
 }
 
 function raiseIfResultFailed(
@@ -1072,13 +1081,14 @@ export async function waitForSettlement<T extends PollableResult>(
   const sleep = options.sleepFn ?? defaultSleep;
   const raiseOnFailed = options.raiseOnFailed ?? false;
   const referenceId = options.referenceId ?? null;
+  const waitForFinal = options.waitForFinal ?? false;
 
   const deadlineMs = performance.now() + timeoutSec * 1000;
   let delaySec = Math.min(intervalSec, maxIntervalSec);
 
   while (true) {
     const result = await pollFn();
-    if (!isResultPending(result)) {
+    if (!shouldContinuePolling(result, waitForFinal)) {
       if (raiseOnFailed) {
         raiseIfResultFailed(result, referenceId);
       }
