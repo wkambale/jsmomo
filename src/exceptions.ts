@@ -228,3 +228,6 @@ export class TransactionFailedError extends JsMomoSDKError {
 
 /** Raised when a webhook payload fails signature, IP, replay, or format verification. */
 export class WebhookVerificationError extends JsMomoSDKError {}
+
+/** Raised when authenticated encryption, decryption, or post-quantum signature verification fails. */
+export class CryptoError extends JsMomoSDKError {}
