@@ -135,3 +135,36 @@ if (airtelEvent.status === NormalizedStatus.SUCCEEDED && airtelEvent.isFinal()) 
 ```
 
 You can pass a decoded JSON object, a JSON string, or raw verified UTF-8 `Uint8Array` / `Buffer` bytes directly from `verifyRawWebhookRequest()` or `verifyWebWebhookRequest()` into `parseWebhook()`. See [Multi-provider orchestration](providers.md#status-finality-re-querying-and-late-settlement-reconciliation) for reconciling webhook observations against earlier polled snapshots.
+
+## Post-quantum signing of normalized payment events
+
+After verifying an upstream gateway webhook and normalizing it into a `PaymentResult`, you can sign the normalized event with NIST FIPS 204 ML-DSA (`ML-DSA-65` or `ML-DSA-87`) on Node.js 24.7+ before publishing it to internal queues or Python services running `py-momo-sdk`:
+
+```ts
+import {
+  generateMlDsaKeyPair,
+  isPqcSupported,
+  parseWebhook,
+  signPaymentResult,
+  verifyPaymentResult,
+} from "js-momo-sdk";
+
+if (isPqcSupported()) {
+  const keys = generateMlDsaKeyPair("ML-DSA-65", { keyId: "webhook-signer-1" });
+  const event = parseWebhook("paystack", {
+    event: "charge.success",
+    data: {
+      id: 302961,
+      status: "success",
+      reference: "ps-order-1001",
+      amount: 25000,
+      currency: "NGN",
+    },
+  });
+  const signed = signPaymentResult(event, keys.privateKeyPem, {
+    keyId: keys.keyId,
+  });
+  const verified = verifyPaymentResult(signed.toJson(), keys.publicKeyPem);
+  console.log(verified.referenceId, verified.status);
+}
+```

@@ -14,6 +14,7 @@ import {
   BcAuthorizeResponse,
   CARRIER_PREFIX_MAP,
   DisbursementRequest,
+  EncryptedOrangeContextStore,
   FlutterwaveClient,
   FlutterwaveConfig,
   JsMomoSDK,
@@ -26,6 +27,7 @@ import {
   PaymentRequest,
   PaystackClient,
   PaystackConfig,
+  PqcKeyPair,
   ProductConfig,
   ProvisionResult,
   TlsConfig,
@@ -168,6 +170,19 @@ describe("Permanent SDK Cross-Cutting Invariants", () => {
       key: nextCanary(),
       passphrase: nextCanary(),
     });
+    const pqcKeyPair = new PqcKeyPair({
+      algorithm: "ML-KEM-768",
+      publicKeyPem: "-----BEGIN PUBLIC KEY-----\nPUB\n-----END PUBLIC KEY-----",
+      privateKeyPem: nextCanary(),
+      keyId: "k1",
+    });
+    const encKeyCanary = nextCanary().slice(0, 32).padEnd(32, "0");
+    const prevKeyCanary = nextCanary().slice(0, 32).padEnd(32, "1");
+    const encOrangeStore = new EncryptedOrangeContextStore(
+      { set: () => undefined, get: () => null },
+      Buffer.from(encKeyCanary, "utf8"),
+      { keyId: "orange-1", previousKeys: [Buffer.from(prevKeyCanary, "utf8")] },
+    );
 
     const upstreamErr = new BadRequestError("Upstream error", {
       access_token: nextCanary(),
@@ -212,6 +227,8 @@ describe("Permanent SDK Cross-Cutting Invariants", () => {
       apiKeyRes,
       provRes,
       tlsCfg,
+      pqcKeyPair,
+      encOrangeStore,
       upstreamErr,
       upstreamErr.responseBody,
     ];

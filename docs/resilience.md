@@ -59,6 +59,79 @@ const hardenedClient = new JsMomoSDK(sdkConfig, {
 hardenedClient.close();
 ```
 
+## Authenticated encryption at rest and post-quantum envelopes
+
+JS MoMo SDK ships zero-dependency AES-256-GCM authenticated encryption (Node.js 18+) and native NIST FIPS 203 ML-KEM-768/1024 and FIPS 204 ML-DSA-65/87 helpers (Node.js 24.7+ with OpenSSL 3.5+), wire-compatible with `py-momo-sdk`.
+
+### Encrypting Orange Money context stores with AES-256-GCM
+
+Wrap any `OrangePaymentContextStore` (Redis, PostgreSQL, or in-memory) with `EncryptedOrangeContextStore` so `notifToken` values are never persisted in plaintext and every ciphertext is bound to `payToken` via AAD. Supply `previousKeys` for zero-downtime key rotation:
+
+```ts
+import {
+  EncryptedOrangeContextStore,
+  OrangeMoneyClient,
+  OrangeMoneyConfig,
+  type OrangePaymentContext,
+  type OrangePaymentContextStore,
+  generateAes256Key,
+} from "js-momo-sdk";
+
+const backingMap = new Map<string, OrangePaymentContext>();
+const rawStore: OrangePaymentContextStore = {
+  set(payToken, orderId, amount, currency, notifToken = null) {
+    backingMap.set(payToken, { orderId, amount, currency, notifToken });
+  },
+  get(payToken) {
+    return backingMap.get(payToken) ?? null;
+  },
+};
+
+const primaryKey = generateAes256Key();
+const previousKey = generateAes256Key();
+
+const encryptedStore = new EncryptedOrangeContextStore(rawStore, primaryKey, {
+  keyId: "orange-v2",
+  previousKeys: { "orange-v1": previousKey },
+});
+
+const orange = new OrangeMoneyClient(
+  new OrangeMoneyConfig({
+    clientId: "client-id",
+    clientSecret: "client-secret",
+    merchantKey: "merchant-key",
+  }),
+  { contextStore: encryptedStore },
+);
+orange.close();
+```
+
+### Post-quantum ML-KEM envelope encryption
+
+Use `generateMlKemKeyPair()`, `sealPqcEnvelope()`, and `openPqcEnvelope()` for ML-KEM-768 or ML-KEM-1024 key encapsulation paired with HKDF-SHA256 and AES-256-GCM:
+
+```ts
+import {
+  generateMlKemKeyPair,
+  isPqcSupported,
+  openPqcEnvelope,
+  sealPqcEnvelope,
+} from "js-momo-sdk";
+
+if (isPqcSupported()) {
+  const recipient = generateMlKemKeyPair("ML-KEM-768", { keyId: "ledger-2026" });
+  const envelope = sealPqcEnvelope(
+    '{"order_id":"ord-100","amount":"5000","currency":"UGX"}',
+    recipient.publicKeyPem,
+    { aad: "tenant:acme", keyId: recipient.keyId },
+  );
+  const plaintext = openPqcEnvelope(envelope.toJson(), recipient.privateKeyPem, {
+    aad: "tenant:acme",
+  });
+  console.log(Buffer.from(plaintext).toString("utf8"));
+}
+```
+
 ## Settlement polling (`waitForSettlement`)
 
 ```ts
