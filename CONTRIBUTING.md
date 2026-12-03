@@ -1,6 +1,6 @@
 # Contributing
 
-Contributions are welcome. Follow these guidelines to set up your environment, meet code quality standards, and run tests.
+Contributions are welcome. Participation in this project is governed by our [Code of Conduct](CODE_OF_CONDUCT.md). Follow these guidelines to set up your environment, meet code quality standards, and run tests.
 
 ## Development setup
 
