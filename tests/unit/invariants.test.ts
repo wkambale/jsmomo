@@ -28,6 +28,7 @@ import {
   PaystackConfig,
   ProductConfig,
   ProvisionResult,
+  TlsConfig,
   TokenResponse,
   WaveClient,
   WaveConfig,
@@ -160,6 +161,13 @@ describe("Permanent SDK Cross-Cutting Invariants", () => {
     });
     const apiKeyRes = new ApiKeyResult({ apiKey: nextCanary() });
     const provRes = new ProvisionResult(nextCanary(), nextCanary());
+    const tlsCfg = new TlsConfig({
+      minimumVersion: "TLSv1.3",
+      ca: "-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----",
+      cert: "-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----",
+      key: nextCanary(),
+      passphrase: nextCanary(),
+    });
 
     const upstreamErr = new BadRequestError("Upstream error", {
       access_token: nextCanary(),
@@ -203,6 +211,7 @@ describe("Permanent SDK Cross-Cutting Invariants", () => {
       bcResp,
       apiKeyRes,
       provRes,
+      tlsCfg,
       upstreamErr,
       upstreamErr.responseBody,
     ];

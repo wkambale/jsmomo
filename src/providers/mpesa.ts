@@ -10,6 +10,7 @@ import {
 import type { FetchLike } from "../http.js";
 import { DEFAULT_MAX_RESPONSE_BYTES, HttpClient, parseJsonObject } from "../http.js";
 import type { TelemetryHook } from "../telemetry.js";
+import type { TlsConfig, TlsConfigOptions } from "../tls.js";
 import {
   buildBasicAuthHeader,
   generateReferenceId,
@@ -473,6 +474,7 @@ function parseMpesaToken(raw: Record<string, unknown>): [string, number] {
 
 export interface MpesaClientOptions {
   fetch?: FetchLike;
+  tls?: TlsConfig | TlsConfigOptions | null;
   maxResponseBytes?: number;
   telemetry?: TelemetryHook | null;
 }
@@ -516,6 +518,7 @@ export class MpesaClient {
       retryBackoff: this.config.retryBackoff,
       maxResponseBytes: options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES,
       fetch: options.fetch,
+      tls: options.tls,
       telemetry:
         options.telemetry !== undefined ? options.telemetry : this.config.telemetry,
       providerName: "M-Pesa",

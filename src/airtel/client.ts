@@ -20,6 +20,8 @@ import {
 } from "../http.js";
 import { verifyHmacSignature } from "../providers/_signatures.js";
 import type { TelemetryHook } from "../telemetry.js";
+import type { TlsConfig, TlsConfigOptions } from "../tls.js";
+import { createTlsFetch } from "../tls.js";
 import { validateHeaderValue, validateRequestPath } from "../utils.js";
 import { AirtelAuth } from "./auth.js";
 import type { AirtelConfigOptions } from "./config.js";
@@ -188,6 +190,7 @@ export function raiseForAirtelStatus(
 
 export interface AirtelClientOptions {
   fetch?: FetchLike;
+  tls?: TlsConfig | TlsConfigOptions | null;
   maxResponseBytes?: number;
   telemetry?: TelemetryHook | null;
   sleepFn?: (seconds: number) => Promise<void>;
@@ -220,7 +223,8 @@ export class AirtelClient {
     }
     this.baseUrl = this.config.baseUrl.replace(/\/+$/, "");
     this.maxResponseBytes = maxBytes;
-    this.fetchImpl = options.fetch ?? globalThis.fetch;
+    this.fetchImpl =
+      options.fetch ?? (options.tls ? createTlsFetch(options.tls) : globalThis.fetch);
     this.telemetry =
       options.telemetry !== undefined ? options.telemetry : this.config.telemetry;
     this.sleepFn = options.sleepFn ?? defaultSleep;

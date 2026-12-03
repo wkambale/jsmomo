@@ -8,9 +8,11 @@ import { Collection } from "./products/collection.js";
 import { Disbursement } from "./products/disbursement.js";
 import { Remittance } from "./products/remittance.js";
 import { SandboxProvisioner } from "./sandbox.js";
+import type { TlsConfig, TlsConfigOptions } from "./tls.js";
 
 export interface JsMomoSDKOptions {
   fetch?: FetchLike;
+  tls?: TlsConfig | TlsConfigOptions | null;
   maxResponseBytes?: number;
   sleepFn?: (seconds: number) => Promise<void>;
 }
@@ -38,6 +40,7 @@ export class JsMomoSDK {
       retryBackoff: this.config.retryBackoff,
       maxResponseBytes: options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES,
       fetch: options.fetch,
+      tls: options.tls,
       telemetry: this.config.telemetry,
       providerName: "MTN MoMo",
       allowLocalhost: this.config.environment === SANDBOX,

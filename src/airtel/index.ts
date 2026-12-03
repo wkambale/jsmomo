@@ -9,7 +9,9 @@ export {
   AIRTEL_SANDBOX_BASE_URL,
   AirtelConfig,
   type AirtelConfigOptions,
+  type SignedAirtelPayload,
   encryptAirtelPin,
+  signAirtelPayload,
 } from "./config.js";
 export {
   type AirtelBalanceResponse,

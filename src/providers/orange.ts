@@ -6,6 +6,7 @@ import { JsMomoSDKError, WebhookVerificationError } from "../exceptions.js";
 import type { FetchLike } from "../http.js";
 import { DEFAULT_MAX_RESPONSE_BYTES, HttpClient, parseJsonObject } from "../http.js";
 import type { TelemetryHook } from "../telemetry.js";
+import type { TlsConfig, TlsConfigOptions } from "../tls.js";
 import {
   buildBasicAuthHeader,
   validateAmount,
@@ -418,6 +419,7 @@ function parseOrangeToken(raw: Record<string, unknown>): [string, number] {
 
 export interface OrangeMoneyClientOptions {
   fetch?: FetchLike;
+  tls?: TlsConfig | TlsConfigOptions | null;
   maxResponseBytes?: number;
   telemetry?: TelemetryHook | null;
   contextStore?: OrangePaymentContextStore;
@@ -455,6 +457,7 @@ export class OrangeMoneyClient {
       retryBackoff: this.config.retryBackoff,
       maxResponseBytes: options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES,
       fetch: options.fetch,
+      tls: options.tls,
       telemetry:
         options.telemetry !== undefined ? options.telemetry : this.config.telemetry,
       providerName: "Orange Money",

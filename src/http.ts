@@ -10,6 +10,8 @@ import {
   ResourceNotFoundError,
 } from "./exceptions.js";
 import type { TelemetryHook } from "./telemetry.js";
+import type { TlsConfig, TlsConfigOptions } from "./tls.js";
+import { createTlsFetch } from "./tls.js";
 import {
   validateBaseUrl,
   validateHeaderValue,
@@ -582,6 +584,7 @@ export interface HttpClientOptions {
   retryBackoff?: number;
   maxResponseBytes?: number;
   fetch?: FetchLike;
+  tls?: TlsConfig | TlsConfigOptions | null;
   telemetry?: TelemetryHook | null;
   providerName?: string | null;
   allowLocalhost?: boolean;
@@ -633,7 +636,8 @@ export class HttpClient {
     this.maxRetries = maxRetries;
     this.retryBackoff = retryBackoff;
     this.maxResponseBytes = maxBytes;
-    this.fetchImpl = options.fetch ?? globalThis.fetch;
+    this.fetchImpl =
+      options.fetch ?? (options.tls ? createTlsFetch(options.tls) : globalThis.fetch);
     this.telemetry = options.telemetry ?? null;
     this.providerName = options.providerName ?? null;
     this.sleepFn = options.sleepFn ?? sleepSeconds;

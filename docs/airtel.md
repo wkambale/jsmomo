@@ -16,6 +16,22 @@ const encryptedPin = encryptAirtelPin("1234", publicKeyPem);
 
 In `environment: "production"`, `AirtelConfig` automatically rejects plaintext numeric PINs and too-short Base64 payloads to prevent accidental credential exposure.
 
+## Signing Airtel v2 and v3 request payloads
+
+For Airtel Money endpoints that require `x-signature` and `x-key` message encryption headers (AES-256-CBC with PKCS#7 padding and RSA PKCS#1 v1.5 key wrapping), call `signAirtelPayload()`:
+
+```ts
+import { readFileSync } from "node:fs";
+import { signAirtelPayload } from "js-momo-sdk";
+
+const airtelPublicKeyPem = readFileSync("./airtel_public_key.pem", "utf8");
+const signed = signAirtelPayload(
+  { amount: "5000", currency: "UGX", reference: "ORDER-100" },
+  airtelPublicKeyPem,
+);
+console.log(signed.xSignature, signed.xKey);
+```
+
 ## Collection, Disbursement, and Balance
 
 ```ts
