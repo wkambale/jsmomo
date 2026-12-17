@@ -229,14 +229,28 @@ describe("Local Mock Gateway Server", () => {
     const sess = await wave.createCheckoutSession({
       amount: "1000",
       currency: "XOF",
+      clientReference: "wave-mock-ref-1",
     });
     expect((await wave.getCheckoutSession(sess.id)).paymentStatus).toBe("succeeded");
+    const foundSessions = await wave.searchCheckoutSessions("wave-mock-ref-1");
+    expect(foundSessions.length).toBe(1);
+    expect(foundSessions[0]?.id).toBe(sess.id);
+    await wave.refundCheckoutSession(sess.id);
+    expect((await wave.getCheckoutSession(sess.id)).paymentStatus).toBe("reversed");
+    await wave.expireCheckoutSession(sess.id);
+    expect((await wave.getCheckoutSession(sess.id)).checkoutStatus).toBe("expired");
     const payout = await wave.createPayout({
       amount: "500",
       currency: "XOF",
       mobile: "221771234567",
+      clientReference: "wave-mock-payout-1",
     });
     expect((await wave.getPayout(payout.id)).status).toBe("succeeded");
+    const foundPayouts = await wave.searchPayouts("wave-mock-payout-1");
+    expect(foundPayouts.length).toBe(1);
+    expect(foundPayouts[0]?.id).toBe(payout.id);
+    await wave.reversePayout(payout.id);
+    expect((await wave.getPayout(payout.id)).status).toBe("reversed");
     expect((await wave.getBalance()).amount).toBe("25000");
     expect(
       (

@@ -4,13 +4,16 @@ import {
   AirtelTransactionResponse,
   type BalanceResult,
   type DisbursementRequest,
+  JsMomoSDK,
   JsMomoSDKError,
+  MtnMomoProvider,
   NormalizedStatus,
   ObservationSource,
   type PaymentProvider,
   type PaymentRequest,
   PaymentResult,
   PaymentRouter,
+  ProductConfig,
   ProviderCapabilities,
   StatusFinality,
   TransactionFailedError,
@@ -877,5 +880,198 @@ describe("Status finality, webhook parsing, and stateless reconciliation", () =>
     );
     expect(b2cRes).toBe(b2cPending);
     expect(calls).toBe(1);
+  });
+
+  it("handles Daraja TransactionStatus ResultParameter, MTN ErrorReason finality, Paystack refund.*, and Wave event precedence & payout_error", async () => {
+    // 1. M-Pesa Daraja TransactionStatus callback with ResultCode: 0 & TransactionStatus: Cancelled/Reversed/Pending/Completed
+    for (const [txStatus, expectedNorm, expectedFinality] of [
+      ["Completed", NormalizedStatus.SUCCEEDED, StatusFinality.FINAL],
+      ["Cancelled", NormalizedStatus.FAILED, StatusFinality.FINAL],
+      ["Reversed", NormalizedStatus.REVERSED, StatusFinality.FINAL],
+      ["Expired", NormalizedStatus.EXPIRED, StatusFinality.FINAL],
+      ["Pending", NormalizedStatus.PENDING, StatusFinality.NON_FINAL],
+    ] as const) {
+      const parsed = parseMpesaWebhook({
+        Result: {
+          ResultCode: 0,
+          ResultDesc: "The service request is processed successfully.",
+          OriginatorConversationID: "orig-ts-1",
+          ConversationID: "AG_TS_1",
+          TransactionID: "MBN0000000",
+          ResultParameters: {
+            ResultParameter: [
+              { Key: "ReceiptNo", Value: "MBN31H462N" },
+              { Key: "Amount", Value: 1500 },
+              { Key: "TransactionStatus", Value: txStatus },
+            ],
+          },
+        },
+      });
+      expect(parsed.status).toBe(expectedNorm);
+      expect(parsed.finality).toBe(expectedFinality);
+      expect(parsed.rawStatus).toBe(txStatus);
+      expect(parsed.providerTransactionId).toBe("MBN31H462N");
+    }
+
+    // 2. MTN MoMo official ErrorReason object { code: "INTERNAL_PROCESSING_ERROR", message: "..." } -> PROVISIONAL
+    let mtnPollCount = 0;
+    const mtnSdk = new JsMomoSDK(
+      {
+        environment: "sandbox",
+        collection: new ProductConfig({
+          subscriptionKey: "sub",
+          apiUser: "550e8400-e29b-41d4-a716-446655440000",
+          apiKey: "key",
+        }),
+      },
+      {
+        fetch: async (url) => {
+          if (url.endsWith("/collection/token/")) {
+            return new Response(
+              JSON.stringify({
+                access_token: "tok-1",
+                token_type: "Bearer",
+                expires_in: 3600,
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          mtnPollCount += 1;
+          if (mtnPollCount === 1) {
+            return new Response(
+              JSON.stringify({
+                status: "FAILED",
+                amount: "5000",
+                currency: "UGX",
+                reason: {
+                  code: "INTERNAL_PROCESSING_ERROR",
+                  message: "Temporary upstream gateway error",
+                },
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              status: "SUCCESSFUL",
+              amount: "5000",
+              currency: "UGX",
+              financialTransactionId: "mtn-fin-1",
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        },
+      },
+    );
+    const mtnProv = new MtnMomoProvider(mtnSdk);
+    const mtnSettled = await waitForSettlement(
+      () => mtnProv.getStatus("550e8400-e29b-41d4-a716-446655440000"),
+      {
+        interval: 0.01,
+        sleepFn: async () => {},
+        waitForFinal: true,
+        raiseOnFailed: true,
+      },
+    );
+    expect(mtnPollCount).toBe(2);
+    expect(mtnSettled.status).toBe(NormalizedStatus.SUCCEEDED);
+    mtnSdk.close();
+
+    // 3. Paystack refund.* reference priority (transaction_reference / transaction.reference) and refund.failed -> SUCCEEDED
+    const psRefProcessed = parsePaystackWebhook({
+      event: "refund.processed",
+      data: {
+        id: 999,
+        reference: "rfnd-custom-999",
+        transaction_reference: "order-ps-orig-1001",
+        status: "processed",
+        amount: 50000,
+        currency: "NGN",
+      },
+    });
+    expect(psRefProcessed.referenceId).toBe("order-ps-orig-1001");
+    expect(psRefProcessed.status).toBe(NormalizedStatus.REVERSED);
+
+    const psNestedRef = parsePaystackWebhook({
+      event: "refund.processed",
+      data: {
+        id: 12345678,
+        status: "processed",
+        transaction: { id: 1001, reference: "order-ps-nested-1002" },
+      },
+    });
+    expect(psNestedRef.referenceId).toBe("order-ps-nested-1002");
+
+    const psRefundFailed = parsePaystackWebhook({
+      event: "refund.failed",
+      data: {
+        status: "failed",
+        transaction_reference: "order-ps-orig-1001",
+      },
+    });
+    expect(psRefundFailed.referenceId).toBe("order-ps-orig-1001");
+    expect(psRefundFailed.status).toBe(NormalizedStatus.SUCCEEDED);
+    expect(() =>
+      parsePaystackWebhook({ event: "toString", data: { reference: "x" } }),
+    ).toThrow(WebhookVerificationError);
+
+    // 4. Wave reversal precedence, open-session payment_failed PROVISIONAL finality, and payout_error fields
+    const waveRefunded = parseWaveWebhook({
+      type: "checkout.session.refunded",
+      data: {
+        id: "cos-ref-1",
+        checkout_status: "complete",
+        payment_status: "succeeded",
+        amount: "5000",
+        currency: "XOF",
+      },
+    });
+    expect(waveRefunded.status).toBe(NormalizedStatus.REVERSED);
+    expect(waveRefunded.finality).toBe(StatusFinality.FINAL);
+
+    const waveOpenFailedProc = parseWaveWebhook({
+      type: "checkout.session.payment_failed",
+      data: {
+        id: "cos-fail-1",
+        checkout_status: "open",
+        payment_status: "processing",
+        last_payment_error: { code: "insufficient-funds", message: "Low balance" },
+      },
+    });
+    expect(waveOpenFailedProc.status).toBe(NormalizedStatus.FAILED);
+    expect(waveOpenFailedProc.finality).toBe(StatusFinality.PROVISIONAL);
+    expect(waveOpenFailedProc.shouldRequery()).toBe(true);
+
+    const waveOpenFailedCancelled = parseWaveWebhook({
+      type: "checkout.session.payment_failed",
+      data: {
+        id: "cos-fail-2",
+        checkout_status: "open",
+        payment_status: "cancelled",
+      },
+    });
+    expect(waveOpenFailedCancelled.status).toBe(NormalizedStatus.FAILED);
+    expect(waveOpenFailedCancelled.finality).toBe(StatusFinality.PROVISIONAL);
+
+    const wavePayoutFailed = parseWaveWebhook({
+      type: "payout.failed",
+      data: {
+        id: "pt-fail-1",
+        status: "failed",
+        receive_amount: "2000",
+        currency: "XOF",
+        payout_error: {
+          error_code: "insufficient-funds",
+          error_message: "Insufficient funds in wallet.",
+        },
+      },
+    });
+    expect(wavePayoutFailed.status).toBe(NormalizedStatus.FAILED);
+    expect(wavePayoutFailed.reason).toBe(
+      "insufficient-funds: Insufficient funds in wallet.",
+    );
+    expect(() => parseWaveWebhook({ type: "toString", data: { id: "x" } })).toThrow(
+      WebhookVerificationError,
+    );
   });
 });

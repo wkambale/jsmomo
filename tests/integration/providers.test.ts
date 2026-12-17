@@ -1304,6 +1304,27 @@ describe("Pan-African Providers Integration", () => {
       flw.getStatus("missing-tr-ref", { kind: "disbursement" }),
     ).rejects.toThrow("not found");
 
+    // Non-matching transfer list must NOT fall back to data[0] (unrelated payout)
+    const flwStrict = new FlutterwaveClient(cfg, {
+      fetch: async () =>
+        jsonResp({
+          status: "success",
+          data: [
+            {
+              id: 99999,
+              reference: "completely-unrelated-payout",
+              status: "SUCCESSFUL",
+              amount: 750000,
+              currency: "NGN",
+            },
+          ],
+        }),
+    });
+    await expect(
+      flwStrict.getTransferByReference("my-missing-payout-ref"),
+    ).rejects.toThrow("not found");
+    flwStrict.close();
+
     // Issue #38 & #91: numeric amount, Francophone UTF-8 beneficiary_name, destination_branch_code, chargeMobileMoney, verifyTransaction, createRefund
     await client.createTransfer({
       amount: "1200",

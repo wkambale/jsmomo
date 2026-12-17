@@ -333,10 +333,16 @@ export function parsePaystackWebhook(
   ) {
     status = NormalizedStatus.REVERSED;
     rawStatus = rawDataStatus || event;
+  } else if (
+    event === "refund.failed" ||
+    (event.startsWith("refund.") && rawDataStatus.toLowerCase() === "failed")
+  ) {
+    status = NormalizedStatus.SUCCEEDED;
+    rawStatus = event;
   } else if (rawDataStatus) {
     status = mapPaystackStatus(rawDataStatus);
     rawStatus = rawDataStatus;
-  } else if (event in PAYSTACK_EVENT_STATUS_MAP) {
+  } else if (Object.hasOwn(PAYSTACK_EVENT_STATUS_MAP, event)) {
     status = PAYSTACK_EVENT_STATUS_MAP[event]!;
     rawStatus = event;
   } else {
@@ -345,12 +351,23 @@ export function parsePaystackWebhook(
     );
   }
 
-  const rawRef =
-    options.referenceId ??
-    data["reference"] ??
-    data["transaction_reference"] ??
-    data["transfer_code"] ??
-    (data["id"] !== undefined && data["id"] !== null ? String(data["id"]) : null);
+  const nestedTxObj = data["transaction"];
+  const nestedTxRef =
+    nestedTxObj && typeof nestedTxObj === "object" && !Array.isArray(nestedTxObj)
+      ? (nestedTxObj as Record<string, unknown>)["reference"]
+      : null;
+  const rawRef = event.startsWith("refund.")
+    ? (options.referenceId ??
+      data["transaction_reference"] ??
+      nestedTxRef ??
+      data["reference"] ??
+      data["transfer_code"] ??
+      (data["id"] !== undefined && data["id"] !== null ? String(data["id"]) : null))
+    : (options.referenceId ??
+      data["reference"] ??
+      data["transaction_reference"] ??
+      data["transfer_code"] ??
+      (data["id"] !== undefined && data["id"] !== null ? String(data["id"]) : null));
   const resolvedRef =
     rawRef !== undefined && rawRef !== null ? String(rawRef).trim() : "";
   if (!resolvedRef) {
