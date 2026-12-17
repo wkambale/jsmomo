@@ -11,7 +11,7 @@ hide:
   </svg>
   <div class="pm-hero__eyebrow">
     <span class="pm-hero__eyebrow-line" aria-hidden="true"></span>
-    <span>TypeScript / JavaScript SDK version 1.2.2</span>
+    <span>TypeScript / JavaScript SDK version 1.3.0</span>
   </div>
   <h1 class="pm-hero__title">JS MoMo SDK for African Mobile Money and Payment Rails</h1>
   <p class="pm-hero__lead">A zero-dependency, strictly typed TypeScript and JavaScript SDK for MTN Mobile Money, Airtel Money, Wave, Safaricom M-Pesa, Paystack, Flutterwave, and Orange Money behind a unified <code>PaymentRouter</code>. Ships dual ESM and CommonJS bundles with automatic token caching, strict input validation, and verified webhook security.</p>
@@ -61,7 +61,7 @@ JS MoMo SDK covers every MTN MoMo Open API product alongside Airtel Money and pa
     <p class="pm-card__eyebrow">Airtel Open API</p>
     <div class="pm-card__body">
       <h3 class="pm-card__title">Airtel Money</h3>
-      <p class="pm-card__text">Initiate USSD Push collections, RSA-encrypted PIN disbursements, status inquiries, and wallet balances.</p>
+      <p class="pm-card__text">Initiate USSD Push collections, RSA-encrypted PIN disbursements, v2/v3 payload signing, refunds, and Base64 HMAC webhooks.</p>
       <a class="pm-card__link" href="airtel/">Explore Airtel Money</a>
     </div>
   </article>
@@ -69,7 +69,7 @@ JS MoMo SDK covers every MTN MoMo Open API product alongside Airtel Money and pa
     <p class="pm-card__eyebrow">Multi-provider</p>
     <div class="pm-card__body">
       <h3 class="pm-card__title">PaymentRouter and 7 rails</h3>
-      <p class="pm-card__text">Route across MTN MoMo, Airtel Money, Wave, Safaricom M-Pesa, Paystack, Flutterwave, and Orange Money.</p>
+      <p class="pm-card__text">Route across all 7 rails with finality metadata, unified webhook parsing, stateless reconciliation, and cross-provider reference adaptation.</p>
       <a class="pm-card__link" href="providers/">Explore providers</a>
     </div>
   </article>
@@ -117,7 +117,7 @@ client.close();
   </div>
   <div class="pm-spotlight pm-spotlight--brand">
     <h3>Security by default</h3>
-    <p>Every client enforces HTTPS endpoints, disables automatic HTTP redirects, bounds response sizes, validates canonical UUID v4 references, redacts credentials from logs and tracebacks, and verifies webhook signatures and source IPs.</p>
+    <p>Every client enforces HTTPS endpoints, optional strict TLS 1.2+/1.3 and mTLS with hybrid PQC readiness, AES-256-GCM at-rest encryption, opt-in FIPS 203 ML-KEM / FIPS 204 ML-DSA helpers, automatic credential redaction, and verified webhook signatures and source IPs.</p>
   </div>
 </div>
 

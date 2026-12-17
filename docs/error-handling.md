@@ -15,6 +15,7 @@ All SDK errors extend `JsMomoSDKError` and preserve structured diagnostic metada
 | `JsMomoSDKServerError` | HTTP `5xx` upstream gateway outage |
 | `TransactionFailedError` | Settled `FAILED` transaction during polling or Airtel HTTP `200` terminal rejection |
 | `WebhookVerificationError` | Invalid HMAC, expired timestamp, replay detected, or disallowed source IP |
+| `CryptoError` | AES-256-GCM authentication/decryption failure, malformed envelope/signature, or ML-KEM/ML-DSA runtime or verification failure |
 
 ## Structured diagnostic attributes
 

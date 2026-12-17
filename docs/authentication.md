@@ -84,4 +84,4 @@ Exported constants from `js-momo-sdk`:
 
 ## Secret redaction
 
-All config objects (`ProductConfig`, `JsMomoSDKConfig`, `AirtelConfig`, `WaveConfig`, `MpesaConfig`, `PaystackConfig`, `FlutterwaveConfig`, `OrangeMoneyConfig`) and token models implement custom `toString()`, `toJSON()`, and `util.inspect.custom` redaction so secrets never appear in logs, serialized JSON, or console output.
+All config objects (`ProductConfig`, `JsMomoSDKConfig`, `AirtelConfig` — including `clientId`, `WaveConfig`, `MpesaConfig`, `PaystackConfig`, `FlutterwaveConfig`, `OrangeMoneyConfig`, `TlsConfig`), auth/provisioning helpers (`AirtelAuth`, `SandboxProvisioner`), cryptographic wrappers (`PqcKeyPair`, `EncryptedOrangeContextStore`), and token models implement custom `toString()`, `toJSON()`, and `util.inspect.custom` redaction so secrets never appear in logs, serialized JSON, or console output.

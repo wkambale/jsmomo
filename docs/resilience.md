@@ -30,7 +30,7 @@ const client = new JsMomoSDK(config, {
 
 ## Transport security, mTLS, and post-quantum TLS readiness
 
-Pass `TlsConfig` via the `tls` option on `JsMomoSDK`, `AirtelClient`, or any provider client to enforce TLS 1.2 minimum (or strict TLS 1.3), AEAD cipher suites, custom CA bundles, mTLS client certificates, and automatic hybrid post-quantum `X25519MLKEM768` key exchange on Node.js runtimes linked against OpenSSL 3.5+ (zero extra dependencies):
+Pass `TlsConfig` via the `tls` option on `JsMomoSDK`, `AirtelClient`, or any provider client — or build a standalone `FetchLike` transport with `createTlsFetch()` — to enforce TLS 1.2+ AEAD cipher suites (default `minimumVersion: "TLSv1.2"`, `preferPostQuantum: true`), strict TLS 1.3, custom CA bundles (`ca`), mTLS client certificates (`cert`, `key`, `passphrase`), and automatic hybrid post-quantum `X25519MLKEM768` key exchange on Node.js runtimes linked against OpenSSL 3.5+ (zero extra dependencies). Note that `fetch` and `tls` are mutually exclusive on client constructors; wrap `createTlsFetch(tls)` inside a custom `fetch` if you need both:
 
 ```ts
 import {
@@ -38,11 +38,17 @@ import {
   JsMomoSDKConfig,
   ProductConfig,
   TlsConfig,
+  createTlsFetch,
   getTlsSecurityInfo,
 } from "js-momo-sdk";
 
 const tlsInfo = getTlsSecurityInfo();
 console.log(tlsInfo.opensslVersion, tlsInfo.supportsHybridPqcTls);
+
+const customTlsFetch = createTlsFetch(
+  new TlsConfig({ minimumVersion: "TLSv1.3", preferPostQuantum: true }),
+);
+void customTlsFetch;
 
 const sdkConfig = new JsMomoSDKConfig({
   environment: "sandbox",
@@ -61,7 +67,7 @@ hardenedClient.close();
 
 ## Authenticated encryption at rest and post-quantum envelopes
 
-JS MoMo SDK ships zero-dependency AES-256-GCM authenticated encryption (Node.js 18+) and native NIST FIPS 203 ML-KEM-768/1024 and FIPS 204 ML-DSA-65/87 helpers (Node.js 24.7+ with OpenSSL 3.5+), wire-compatible with `py-momo-sdk`.
+JS MoMo SDK ships zero-dependency AES-256-GCM authenticated encryption (`generateAes256Key()`, `sealAes256Gcm()`, `openAes256Gcm()`, Node.js 18+) and native NIST FIPS 203 ML-KEM-768/1024 and FIPS 204 ML-DSA-65/87 helpers (`signPqcPayload()`, `verifyPqcPayload()`, Node.js 24.7+ with OpenSSL 3.5+), wire-compatible with `py-momo-sdk`. All authentication, decryption, envelope, and PQC verification failures raise `CryptoError`.
 
 ### Encrypting Orange Money context stores with AES-256-GCM
 
@@ -150,7 +156,7 @@ const settled = await waitForSettlement(
 );
 ```
 
-When `raiseOnFailed: true` is set and the transaction resolves to `FAILED`, `waitForSettlement()` throws `TransactionFailedError` with `referenceId` and the provider's failure `reason` (otherwise it resolves with the terminal `FAILED` result).
+When `raiseOnFailed: true` is set and the transaction resolves to `FAILED`, `waitForSettlement()` throws `TransactionFailedError` with `referenceId` and the provider's failure `reason` (otherwise it resolves with the terminal `FAILED` result). Pass `waitForFinal: true` to continue polling across `PROVISIONAL` states until a `FINAL` observation arrives (stopping immediately for webhook-only flows where `supportsStatusPolling` is `false`).
 
 ## Observability (`TelemetryHook`)
 
