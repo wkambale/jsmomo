@@ -538,6 +538,42 @@ export function createMockServer(options: MockServerOptions = {}): {
         return;
       }
 
+      if (path.startsWith("/v1/checkout/sessions/")) {
+        const rest = path.slice("/v1/checkout/sessions/".length);
+        const parts = rest.split("/");
+        if (parts.length === 2 && (parts[1] === "refund" || parts[1] === "expire")) {
+          const sid = decodeURIComponent(parts[0]!);
+          const session = state.waveSessions.get(sid);
+          if (!session) {
+            sendJson(res, 404, { message: "Not found" });
+            return;
+          }
+          if (parts[1] === "refund") {
+            session["payment_status"] = "reversed";
+          } else {
+            session["checkout_status"] = "expired";
+          }
+          sendJson(res, 200, {});
+          return;
+        }
+      }
+
+      if (path.startsWith("/v1/payout/")) {
+        const rest = path.slice("/v1/payout/".length);
+        const parts = rest.split("/");
+        if (parts.length === 2 && parts[1] === "reverse") {
+          const pid = decodeURIComponent(parts[0]!);
+          const payout = state.wavePayouts.get(pid);
+          if (!payout) {
+            sendJson(res, 404, { message: "Not found" });
+            return;
+          }
+          payout["status"] = "reversed";
+          sendJson(res, 200, {});
+          return;
+        }
+      }
+
       if (path === "/mpesa/stkpush/v1/processrequest") {
         const body = await readJsonBody(req, maxBodyBytes, timeoutMs);
         const partyA = String(body["PartyA"] ?? "");
@@ -952,6 +988,22 @@ export function createMockServer(options: MockServerOptions = {}): {
 
       if (path === "/v1/balance") {
         sendJson(res, 200, { amount: "25000", currency: "XOF" });
+        return;
+      }
+      if (path === "/v1/checkout/sessions/search") {
+        const targetRef = parsedUrl.searchParams.get("client_reference");
+        const matches = [...state.waveSessions.values()].filter(
+          (s) => targetRef !== null && s["client_reference"] === targetRef,
+        );
+        sendJson(res, 200, { result: matches });
+        return;
+      }
+      if (path === "/v1/payouts/search") {
+        const targetRef = parsedUrl.searchParams.get("client_reference");
+        const matches = [...state.wavePayouts.values()].filter(
+          (p) => targetRef !== null && p["client_reference"] === targetRef,
+        );
+        sendJson(res, 200, { result: matches });
         return;
       }
       const waveSid = extractSingleSuffix(path, "/v1/checkout/sessions/");

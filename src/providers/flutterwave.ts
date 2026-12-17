@@ -641,14 +641,13 @@ export class FlutterwaveClient {
     }
     const data = raw["data"];
     if (Array.isArray(data)) {
-      const matched =
-        data.find(
-          (item) =>
-            item &&
-            typeof item === "object" &&
-            !Array.isArray(item) &&
-            (item as Record<string, unknown>)["reference"] === cleaned,
-        ) ?? data[0];
+      const matched = data.find(
+        (item) =>
+          item &&
+          typeof item === "object" &&
+          !Array.isArray(item) &&
+          (item as Record<string, unknown>)["reference"] === cleaned,
+      );
       if (!matched || typeof matched !== "object" || Array.isArray(matched)) {
         throw new ResourceNotFoundError(
           `Flutterwave transfer with reference '${cleaned}' not found`,

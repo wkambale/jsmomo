@@ -57,19 +57,22 @@ const MTN_CAPABILITIES = new ProviderCapabilities({
 
 function mtnFinality(
   status: NormalizedStatus,
+  reasonCode: string | null,
   reason: string | null,
   source: ObservationSource,
 ): StatusFinality {
   if (status === NormalizedStatus.INITIATED || status === NormalizedStatus.PENDING) {
     return StatusFinality.NON_FINAL;
   }
-  if (
-    status === NormalizedStatus.FAILED &&
-    source !== ObservationSource.WEBHOOK &&
-    reason !== null &&
-    MTN_PROVISIONAL_FAILURE_REASONS.has(reason.trim().toUpperCase())
-  ) {
-    return StatusFinality.PROVISIONAL;
+  if (status === NormalizedStatus.FAILED && source !== ObservationSource.WEBHOOK) {
+    if (
+      (reasonCode !== null &&
+        MTN_PROVISIONAL_FAILURE_REASONS.has(reasonCode.trim().toUpperCase())) ||
+      (reason !== null &&
+        MTN_PROVISIONAL_FAILURE_REASONS.has(reason.trim().toUpperCase()))
+    ) {
+      return StatusFinality.PROVISIONAL;
+    }
   }
   return StatusFinality.FINAL;
 }
@@ -95,7 +98,7 @@ function mapMtnResult(
     reason: result.reason,
     rawStatus: result.status,
     source,
-    finality: mtnFinality(status, result.reason, source),
+    finality: mtnFinality(status, result.reasonCode, result.reason, source),
     supportsStatusPolling: true,
     raw: options.rawOverride ?? {
       financialTransactionId: result.financialTransactionId,

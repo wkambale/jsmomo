@@ -1182,15 +1182,53 @@ export function parseMpesaB2CCallback(
         )
       : {};
   const amountVal = params["TransactionAmount"] ?? params["Amount"];
-  const receiptVal = params["TransactionReceipt"] ?? res["TransactionID"];
+  const receiptVal =
+    params["TransactionReceipt"] ?? params["ReceiptNo"] ?? res["TransactionID"];
+
+  let status: NormalizedStatus;
+  let finality: StatusFinality;
+  let rawStatus: string | null = code || null;
+  const queriedTxStatus =
+    typeof params["TransactionStatus"] === "string"
+      ? params["TransactionStatus"].trim()
+      : "";
+
+  if (!code) {
+    status = NormalizedStatus.PENDING;
+    finality = StatusFinality.NON_FINAL;
+  } else if (code === "0" && queriedTxStatus) {
+    rawStatus = queriedTxStatus;
+    const lowerTx = queriedTxStatus.toLowerCase();
+    if (lowerTx === "completed" || lowerTx === "success" || lowerTx === "successful") {
+      status = NormalizedStatus.SUCCEEDED;
+      finality = StatusFinality.FINAL;
+    } else if (lowerTx === "reversed") {
+      status = NormalizedStatus.REVERSED;
+      finality = StatusFinality.FINAL;
+    } else if (lowerTx === "expired") {
+      status = NormalizedStatus.EXPIRED;
+      finality = StatusFinality.FINAL;
+    } else if (
+      lowerTx === "cancelled" ||
+      lowerTx === "canceled" ||
+      lowerTx === "failed" ||
+      lowerTx === "declined"
+    ) {
+      status = NormalizedStatus.FAILED;
+      finality = StatusFinality.FINAL;
+    } else {
+      status = NormalizedStatus.PENDING;
+      finality = StatusFinality.NON_FINAL;
+    }
+  } else {
+    status = code === "0" ? NormalizedStatus.SUCCEEDED : NormalizedStatus.FAILED;
+    finality = StatusFinality.FINAL;
+  }
+
   return new PaymentResult({
     provider: "mpesa",
     referenceId: resolvedRef,
-    status: !code
-      ? NormalizedStatus.PENDING
-      : code === "0"
-        ? NormalizedStatus.SUCCEEDED
-        : NormalizedStatus.FAILED,
+    status,
     amount:
       typeof amountVal === "number" || typeof amountVal === "string"
         ? String(amountVal)
@@ -1200,9 +1238,9 @@ export function parseMpesaB2CCallback(
       typeof receiptVal === "string" && receiptVal.trim() ? receiptVal.trim() : null,
     externalId: originatorConversationId || null,
     reason: strOrEmpty(res["ResultDesc"]) || null,
-    rawStatus: code || null,
+    rawStatus,
     source: ObservationSource.WEBHOOK,
-    finality: code ? StatusFinality.FINAL : StatusFinality.NON_FINAL,
+    finality,
     supportsStatusPolling: false,
     raw: root,
   });

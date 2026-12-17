@@ -219,8 +219,8 @@ function extractWaveError(
   if (err === null || err === undefined) return null;
   if (typeof err === "string") return err.trim() || null;
   if (typeof err === "object" && !Array.isArray(err)) {
-    const code = err["code"];
-    const msg = err["message"];
+    const code = err["code"] ?? err["error_code"];
+    const msg = err["message"] ?? err["error_message"];
     if (code && msg) return `${String(code)}: ${String(msg)}`;
     if (msg) return String(msg);
     if (code) return String(code);
@@ -687,9 +687,17 @@ export class WaveClient {
 function waveFinality(
   status: NormalizedStatus,
   source: ObservationSource,
+  checkoutStatus: string | null = null,
 ): StatusFinality {
   if (status === NormalizedStatus.INITIATED || status === NormalizedStatus.PENDING) {
     return StatusFinality.NON_FINAL;
+  }
+  if (
+    status === NormalizedStatus.FAILED &&
+    checkoutStatus !== null &&
+    checkoutStatus.trim().toLowerCase() === "open"
+  ) {
+    return StatusFinality.PROVISIONAL;
   }
   if (status === NormalizedStatus.EXPIRED && source !== ObservationSource.WEBHOOK) {
     return StatusFinality.PROVISIONAL;
@@ -720,7 +728,7 @@ function mapWaveSessionToResult(
     reason: extractWaveError(session.lastPaymentError),
     rawStatus,
     source,
-    finality: waveFinality(status, source),
+    finality: waveFinality(status, source, session.checkoutStatus || null),
     supportsStatusPolling: true,
     raw: { ...session },
   });
@@ -788,7 +796,10 @@ export function parseWaveWebhook(
 
   let status: NormalizedStatus;
   let rawStatus: string;
-  if (rawPaymentStatus || rawCheckoutStatus) {
+  if (eventType === "checkout.session.refunded" || eventType === "payout.reversed") {
+    status = NormalizedStatus.REVERSED;
+    rawStatus = eventType;
+  } else if (rawPaymentStatus || rawCheckoutStatus) {
     const mappedPay = rawPaymentStatus
       ? mapWaveStatus(rawPaymentStatus)
       : NormalizedStatus.PENDING;
@@ -798,6 +809,9 @@ export function parseWaveWebhook(
     ) {
       status = mappedPay;
       rawStatus = rawPaymentStatus;
+    } else if (eventType === "checkout.session.payment_failed") {
+      status = NormalizedStatus.FAILED;
+      rawStatus = rawPaymentStatus || eventType;
     } else if (rawCheckoutStatus.toLowerCase() === "expired") {
       status = NormalizedStatus.EXPIRED;
       rawStatus = rawCheckoutStatus;
@@ -811,7 +825,7 @@ export function parseWaveWebhook(
   } else if (rawPayoutStatus) {
     status = mapWaveStatus(rawPayoutStatus);
     rawStatus = rawPayoutStatus;
-  } else if (eventType in WAVE_EVENT_STATUS_MAP) {
+  } else if (Object.hasOwn(WAVE_EVENT_STATUS_MAP, eventType)) {
     status = WAVE_EVENT_STATUS_MAP[eventType]!;
     rawStatus = eventType;
   } else {
@@ -869,7 +883,11 @@ export function parseWaveWebhook(
     reason,
     rawStatus,
     source: ObservationSource.WEBHOOK,
-    finality: waveFinality(status, ObservationSource.WEBHOOK),
+    finality: waveFinality(
+      status,
+      ObservationSource.WEBHOOK,
+      rawCheckoutStatus || null,
+    ),
     supportsStatusPolling: true,
     raw: root,
   });
