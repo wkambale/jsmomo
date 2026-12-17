@@ -223,6 +223,11 @@ export class AirtelClient {
     }
     this.baseUrl = this.config.baseUrl.replace(/\/+$/, "");
     this.maxResponseBytes = maxBytes;
+    if (options.fetch && options.tls) {
+      throw new RangeError(
+        "Cannot specify both 'fetch' and 'tls'; wrap createTlsFetch(tls) in your custom fetch",
+      );
+    }
     this.fetchImpl =
       options.fetch ?? (options.tls ? createTlsFetch(options.tls) : globalThis.fetch);
     this.telemetry =

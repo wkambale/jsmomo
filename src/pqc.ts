@@ -56,10 +56,14 @@ function b64urlEncode(data: Uint8Array): string {
 }
 
 function b64urlDecode(value: unknown, fieldName: string): Buffer {
-  if (typeof value !== "string" || !B64URL_RE.test(value)) {
+  if (typeof value !== "string" || !B64URL_RE.test(value) || value.length % 4 === 1) {
     throw new CryptoError(`Invalid base64url encoding in '${fieldName}'`);
   }
-  return Buffer.from(value, "base64url");
+  const decoded = Buffer.from(value, "base64url");
+  if (decoded.toString("base64url") !== value) {
+    throw new CryptoError(`Non-canonical base64url encoding in '${fieldName}'`);
+  }
+  return decoded;
 }
 
 function toBytes(value: Uint8Array | string, fieldName: string): Buffer {
@@ -96,6 +100,23 @@ function validateKeyId(keyId: string | null | undefined): string | null {
     throw new RangeError(`keyId must not exceed ${MAX_KEY_ID_LEN} characters`);
   }
   return cleaned;
+}
+
+function validateEnvelopeKeyId(kid: string | null): void {
+  if (kid === null) {
+    return;
+  }
+  if (
+    typeof kid !== "string" ||
+    !kid ||
+    kid !== kid.trim() ||
+    kid.length > MAX_KEY_ID_LEN ||
+    kid.includes("\0") ||
+    kid.includes("\r") ||
+    kid.includes("\n")
+  ) {
+    throw new CryptoError("Invalid envelope keyId");
+  }
 }
 
 function validateContext(context: Uint8Array | string): Buffer {
@@ -157,6 +178,9 @@ export function hkdfSha256(
   info: Uint8Array,
   length = 32,
 ): Uint8Array {
+  if (!Number.isInteger(length) || length < 1 || length > 255 * 32) {
+    throw new RangeError("length must be an integer between 1 and 8160");
+  }
   const actualSalt = salt.byteLength > 0 ? Buffer.from(salt) : Buffer.alloc(32, 0);
   const prk = crypto.createHmac("sha256", actualSalt).update(ikm).digest();
   const blocks: Buffer[] = [];
@@ -322,10 +346,12 @@ export class AesGcmEnvelope {
     if (kid !== undefined && kid !== null && typeof kid !== "string") {
       throw new CryptoError("AesGcmEnvelope kid must be a string");
     }
+    const resolvedKid = typeof kid === "string" ? kid : null;
+    validateEnvelopeKeyId(resolvedKid);
     return new AesGcmEnvelope({
       nonce: data["nonce"],
       ct: data["ct"],
-      kid: typeof kid === "string" ? kid : null,
+      kid: resolvedKid,
     });
   }
 }
@@ -391,7 +417,7 @@ export class PqcEnvelope {
     if (
       data["v"] !== 1 ||
       typeof alg !== "string" ||
-      !(alg in PQC_ENVELOPE_ALG_TO_KEM)
+      !Object.hasOwn(PQC_ENVELOPE_ALG_TO_KEM, alg)
     ) {
       throw new CryptoError("Unsupported PqcEnvelope version or algorithm");
     }
@@ -411,13 +437,15 @@ export class PqcEnvelope {
     if (kid !== undefined && kid !== null && typeof kid !== "string") {
       throw new CryptoError("PqcEnvelope kid must be a string");
     }
+    const resolvedKid = typeof kid === "string" ? kid : null;
+    validateEnvelopeKeyId(resolvedKid);
     return new PqcEnvelope({
       alg: alg as PqcEnvelopeAlgorithm,
       kemCt,
       salt,
       nonce,
       ct,
-      kid: typeof kid === "string" ? kid : null,
+      kid: resolvedKid,
     });
   }
 }
@@ -582,6 +610,7 @@ export function openAes256Gcm(
   const aadBytes = toBytes(options.aad ?? "", "aad");
   const env =
     envelope instanceof AesGcmEnvelope ? envelope : AesGcmEnvelope.fromJson(envelope);
+  validateEnvelopeKeyId(env.kid);
   const nonce = b64urlDecode(env.nonce, "nonce");
   const ct = b64urlDecode(env.ct, "ct");
   if (nonce.byteLength !== AES_GCM_NONCE_BYTES) {
@@ -841,7 +870,10 @@ export function openPqcEnvelope(
   const aadBytes = toBytes(options.aad ?? "", "aad");
   const env =
     envelope instanceof PqcEnvelope ? envelope : PqcEnvelope.fromJson(envelope);
-  const expectedKemAlg = PQC_ENVELOPE_ALG_TO_KEM[env.alg];
+  validateEnvelopeKeyId(env.kid);
+  const expectedKemAlg = Object.hasOwn(PQC_ENVELOPE_ALG_TO_KEM, env.alg)
+    ? PQC_ENVELOPE_ALG_TO_KEM[env.alg]
+    : undefined;
   if (!expectedKemAlg) {
     throw new CryptoError("Unsupported PqcEnvelope version or algorithm");
   }

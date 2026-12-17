@@ -299,6 +299,9 @@ export function createTlsFetch(
 
     return new Promise<Response>((resolve, reject) => {
       let settled = false;
+      let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+      let activeRes: http.IncomingMessage | null = null;
+      let streamClosed = false;
       const fail = (err: unknown): void => {
         if (settled) return;
         settled = true;
@@ -306,9 +309,15 @@ export function createTlsFetch(
         reject(err);
       };
 
+      const rawHostname = parsedUrl.hostname;
+      const hostname =
+        rawHostname.startsWith("[") && rawHostname.endsWith("]")
+          ? rawHostname.slice(1, -1)
+          : rawHostname;
+
       const baseOpts: http.RequestOptions = {
         protocol: parsedUrl.protocol,
-        hostname: parsedUrl.hostname,
+        hostname,
         port: parsedUrl.port ? Number(parsedUrl.port) : undefined,
         path: `${parsedUrl.pathname}${parsedUrl.search}`,
         method,
@@ -326,10 +335,10 @@ export function createTlsFetch(
           ...(cfg.minimumVersion === "TLSv1.2" ? { ciphers: TLS12_AEAD_CIPHERS } : {}),
           ...(cfg.ca !== null ? { ca: toBufferInput(cfg.ca) } : {}),
           ...(cfg.cert !== null
-            ? { cert: toBufferInput(cfg.cert) as Buffer | string }
-            : {}),
-          ...(cfg.key !== null
-            ? { key: toBufferInput(cfg.key) as Buffer | string }
+            ? {
+                cert: toBufferInput(cfg.cert) as Buffer | string,
+                key: toBufferInput(cfg.key ?? cfg.cert) as Buffer | string,
+              }
             : {}),
           ...(cfg.passphrase !== null ? { passphrase: cfg.passphrase } : {}),
         };
@@ -343,6 +352,12 @@ export function createTlsFetch(
           signal?.reason instanceof Error
             ? signal.reason
             : new DOMException("The operation was aborted", "AbortError");
+        cleanup();
+        if (streamController && !streamClosed) {
+          streamClosed = true;
+          streamController.error(reason);
+          activeRes?.destroy();
+        }
         req.destroy(reason);
         fail(reason);
       };
@@ -358,7 +373,13 @@ export function createTlsFetch(
       }
 
       req.on("error", fail);
+      req.on("close", () => {
+        if (!settled) {
+          fail(new Error("Connection closed before response headers were received"));
+        }
+      });
       req.on("response", (res) => {
+        activeRes = res;
         const respHeaders = new Headers();
         for (const [k, v] of Object.entries(res.headers)) {
           if (v === undefined) continue;
@@ -377,21 +398,29 @@ export function createTlsFetch(
           ? null
           : new ReadableStream<Uint8Array>({
               start(controller) {
+                streamController = controller;
                 res.on("data", (chunk: Buffer) => {
+                  if (streamClosed) return;
                   controller.enqueue(new Uint8Array(chunk));
                 });
                 res.on("end", () => {
+                  if (streamClosed) return;
+                  streamClosed = true;
                   cleanup();
                   controller.close();
                 });
                 res.on("error", (err) => {
+                  if (streamClosed) return;
+                  streamClosed = true;
                   cleanup();
                   controller.error(err);
                 });
               },
               cancel() {
+                streamClosed = true;
                 cleanup();
                 res.destroy();
+                req.destroy();
               },
             });
 
