@@ -4,6 +4,21 @@ All notable changes to **JS MoMo SDK** (`js-momo-sdk`) are documented in this fi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-17
+
+### Added
+- **Status finality, unified webhook parsing & stateless reconciliation (#107, #111, #119):** Add `StatusFinality` (`NON_FINAL`, `PROVISIONAL`, `FINAL`), `ObservationSource` (`INITIATION`, `POLL`, `WEBHOOK`), `TransitionKind`, `reconcileStatus()`, `reconcileMultiRail()`, `waitForSettlement({ waitForFinal: true })`, and unified `parseWebhook()` / `router.parseWebhook()` across all 7 rails (including Daraja `TransactionStatus` `ResultParameter` handling, MTN `ErrorReason` finality, Paystack `refund.*` reconciliation, and Wave open-session `payment_failed` provisionality).
+- **Cross-provider reference adaptation & Wave client-reference reconciliation (#106, #110):** Export `deriveCandidateReferenceId()` so `PaymentRouter` deterministically adapts reference IDs to every target rail's format on failover, and enable `WaveProvider.getStatus()` to reconcile merchant `clientReference` values via Wave search endpoints.
+- **Strict TLS hardening, PQC TLS diagnostics & `signAirtelPayload()` (#113, #115, #118):** Add `TlsConfig`, `createTlsFetch()`, and `getTlsSecurityInfo()` enforcing TLS 1.2+ AEAD / strict TLS 1.3, mTLS client certificates (including combined cert+key PEMs), IPv6 literal URLs, custom CA bundles, and hybrid `X25519MLKEM768` readiness across all 7 SDK clients; export `signAirtelPayload()` for Airtel v2/v3 AES-256-CBC + RSA PKCS#1 v1.5 payload signing.
+- **AES-256-GCM context store encryption & opt-in PQC module (#114, #116, #118):** Add `CryptoError`, `generateAes256Key()`, `sealAes256Gcm()`, `openAes256Gcm()`, `EncryptedOrangeContextStore` (AAD-bound to `payToken` with zero-downtime key rotation), `hkdfSha256()`, `isPqcSupported()`, NIST FIPS 203 ML-KEM-768/1024 envelope encryption (`generateMlKemKeyPair()`, `sealPqcEnvelope()`, `openPqcEnvelope()`), and FIPS 204 ML-DSA-65/87 signing (`generateMlDsaKeyPair()`, `signPqcPayload()`, `verifyPqcPayload()`, `signPaymentResult()`, `verifyPaymentResult()`), wire-compatible with `py-momo-sdk`.
+- **Community standards & expanded CI invariants (#108, #112):** Add `CODE_OF_CONDUCT.md`, GitHub issue forms, PR template, and permanent CI invariants for production HTTPS/live-key enforcement, exported exception & native method doc parity, and cross-rail `tls`/`fetch` mutual exclusion.
+
+### Security & Fixed
+- **PQC & AES-256-GCM cryptographic hardening (#118):** Validate `env.kid` on envelope parsing and decryption to prevent NUL-byte AAD boundary injection and `null` vs `""` confusion, replace `in` with `Object.hasOwn()` for algorithm lookups, enforce RFC 5869 `1..8160` integer bounds in `hkdfSha256()`, and enforce canonical RFC 4648 base64url in `b64urlDecode()`.
+- **TLS transport hardening (#118):** Strip IPv6 brackets in `createTlsFetch()`, pass `key: cfg.key ?? cfg.cert` for combined-PEM mTLS and fail-closed cert-only PEMs, preserve mid-body `AbortSignal` `TimeoutError`/`AbortError` propagation, reject specifying both `fetch` and `tls` on `HttpClient` and `AirtelClient`, and reject pre-header socket closes (e.g., HTTP `101`).
+- **Redaction & Airtel webhook Base64 HMAC default (#105, #109):** Redact `authorization_code`, `verif_hash`, and `AirtelConfig.clientId`, and auto-select `encoding: "base64"` in framework webhook verifiers for `provider: "airtel"` / `"airtel_money"`.
+- **Flutterwave transfer lookup, Wave errors & mock-server parity (#119):** Remove unsafe `?? data[0]` fallback in `FlutterwaveClient.getTransferByReference()`, surface Wave `payout_error` `{ error_code, error_message }`, add Wave search/refund/expire/reverse routes to `src/mock-server.ts`, and resolve devDependency advisories (`cross-spawn`, `minimatch`).
+
 ## [1.2.2] - 2026-11-28
 
 ### Security

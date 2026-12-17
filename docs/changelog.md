@@ -2,6 +2,16 @@
 
 All notable changes to **JS MoMo SDK** (`js-momo-sdk`) are listed below.
 
+## 1.3.0 — 2026-12-17
+
+Status finality & unified webhook reconciliation, cross-provider reference adaptation, strict TLS/mTLS & PQC readiness, AES-256-GCM at-rest encryption, opt-in FIPS 203/204 ML-KEM/ML-DSA cryptography, and full convergence-audit hardening (#105–#119):
+
+- **Status finality, unified webhooks & stateless reconciliation (#107, #111, #119):** Add `StatusFinality`, `ObservationSource`, `TransitionKind`, `parseWebhook()` / `router.parseWebhook()`, `reconcileStatus()`, `reconcileMultiRail()`, and `waitForSettlement({ waitForFinal: true })`, with exact handling for Daraja `TransactionStatus` callbacks, MTN `ErrorReason` codes, Paystack `refund.*` events, and Wave open-session `payment_failed` & `payout_error` payloads.
+- **Cross-provider reference adaptation & Wave reconciliation (#106, #110, #119):** Export `deriveCandidateReferenceId()`, reconcile Wave `clientReference` values transparently in `WaveProvider.getStatus()`, remove unsafe `?? data[0]` fallback in `FlutterwaveClient.getTransferByReference()`, and add Wave search/lifecycle routes to `startMockServer()`.
+- **Strict TLS/mTLS transport & `signAirtelPayload()` (#113, #115, #118):** Add `TlsConfig`, `createTlsFetch()`, and `getTlsSecurityInfo()` across all 7 SDK clients (TLS 1.2+ AEAD / TLS 1.3, mTLS, IPv6 literals, mid-body timeout propagation, `fetch`+`tls` mutual exclusion, and hybrid `X25519MLKEM768` diagnostics), plus `signAirtelPayload()` for Airtel v2/v3 message encryption.
+- **AES-256-GCM at-rest encryption & opt-in PQC module (#114, #116, #118):** Add `CryptoError`, `EncryptedOrangeContextStore`, `sealAes256Gcm()` / `openAes256Gcm()`, `hkdfSha256()`, ML-KEM-768/1024 envelope encryption, and ML-DSA-65/87 signing (`signPaymentResult()` / `verifyPaymentResult()`) with hardened `kid` validation, `Object.hasOwn` lookups, and canonical base64url decoding.
+- **Security redaction, docs & dependency hygiene (#105, #108, #109, #112, #117, #119):** Redact `authorization_code`, `verif_hash`, and `AirtelConfig.clientId`; auto-select Airtel Base64 HMAC in framework verifiers; add `CODE_OF_CONDUCT.md` & issue/PR templates; expand permanent CI invariants; and resolve `cross-spawn` & `minimatch` devDependency advisories.
+
 ## 1.2.2 — 2026-11-28
 
 Pan-African real-rail wire parity, multi-gateway direct mobile money APIs, secret/telemetry hardening, and permanent CI invariant verification release (#85–#93, #94–#103):

@@ -18,10 +18,10 @@ JS MoMo SDK normalizes **7 African mobile money and payment gateways** behind a 
 
 Beyond the unified `PaymentRouter`, each native client exposes rail-specific operations directly:
 
-- **`MpesaClient`:** `normaliseMpesaMsisdn()`, `stkPush()`, `stkQuery()`, `b2cTransfer()`, `transactionStatus()`, `accountBalance()`, `reverseTransaction()`, `parseMpesaStkCallback()`, `parseMpesaB2CCallback()`.
+- **`MpesaClient`:** `stkPush()`, `stkQuery()`, `b2cTransfer()`, `transactionStatus()`, `accountBalance()`, `reverseTransaction()` (plus standalone exported helpers `normaliseMpesaMsisdn()`, `parseMpesaStkCallback()`, `parseMpesaB2CCallback()`, and `encryptMpesaSecurityCredential()`).
 - **`WaveClient`:** `createCheckoutSession()` (with `restrictPayerMobile` and `aggregatedMerchantId`), `getCheckoutSession()`, `refundCheckoutSession()`, `expireCheckoutSession()`, `searchCheckoutSessions()`, `createPayout()`, `getPayout()`, `reversePayout()`, `searchPayouts()`, `getBalance()`, `verifyWebhook()`, `verifySharedSecretWebhook()`.
-- **`PaystackClient`:** `initializeTransaction()` (with `channels` and `metadata`), `chargeMobileMoney()`, `verifyTransaction()`, `createRefund()`, `listBanks()`, `createTransferRecipient()`, `initiateTransfer()`, `verifyTransfer()`, `getBalances()`, `verifyWebhook()`.
-- **`FlutterwaveClient`:** `createPayment()`, `chargeMobileMoney()`, `verifyTransaction()`, `verifyTransactionByReference()`, `createRefund()`, `createTransfer()` (with `beneficiaryName`, `destinationBranchCode`, `debitCurrency`, `meta`), `getTransfer()`, `getTransferByReference()`, `getBalances()`, `verifyWebhook()`.
+- **`PaystackClient`:** `initializeTransaction()` (with `channels` and `metadata`), `chargeMobileMoney()`, `verifyTransaction()`, `createRefund()`, `listBanks()`, `createTransferRecipient()`, `initiateTransfer()`, `verifyTransfer()`, `getBalance()`, `verifyWebhook()`.
+- **`FlutterwaveClient`:** `createPayment()`, `chargeMobileMoney()`, `verifyTransaction()`, `verifyByReference()`, `createRefund()`, `createTransfer()` (with `beneficiaryName`, `destinationBranchCode`, `debitCurrency`, `meta`), `getTransfer()`, `getTransferByReference()`, `getBalance()`, `verifyWebhookHash()`.
 - **`OrangeMoneyClient`:** `createWebPayment()` (compact `<= 30`-char `orderId`, UTF-8 `reference`, and `MGA`/`XOF`/`XAF`/`GNF`/`OUV` integer formatting), `getTransactionStatus()`, `verifyNotification()`.
 
 ## Routing with `PaymentRouter`
@@ -111,6 +111,7 @@ When `fallback: true` is set on `router.collect()` or `router.disburse()`:
 
 - By default, `PaymentRouter` only fails over on **unambiguous pre-flight failures** (`AuthenticationError` and `MissingCredentialsError`) so an ambiguous HTTP `5xx` cannot double-charge a subscriber across two rails.
 - If your ledger reconciles across rails, pass `allowAmbiguousWriteFallback: true`. `PaymentRouter` pre-generates a shared `referenceId` before attempting the first rail, adapts the reference deterministically for each candidate rail via `deriveCandidateReferenceId()`, records `priorFailedAttempts` on the winning `PaymentResult.raw`, and attaches `attemptedReferences` to the thrown error if every rail fails.
+- For Wave, `WaveProvider.getStatus()` transparently reconciles both native Wave IDs (`cos-*` / `pt-*`) and merchant `clientReference` values via `searchCheckoutSessions()` and `searchPayouts()`.
 
 ## Status finality, re-querying, and late-settlement reconciliation
 
@@ -131,7 +132,7 @@ When `fallback: true` is set on `router.collect()` or `router.disburse()`:
 | MTN MoMo | Initiation, `PENDING` | Transient server failure reasons on poll (`INTERNAL_PROCESSING_ERROR`, `TIMEOUT`, `SERVICE_UNAVAILABLE`, `RESOURCE_TEMPORARILY_UNAVAILABLE`) | `SUCCESSFUL`, definitive `FAILED`, confirmed webhooks | `true` while non-final or provisional |
 | Airtel Money | Initiation, `TIP`, `PENDING`, `INITIATED`, `02`, `TA`, `AMBIGUOUS` | `EXPIRED` or `TE` on poll, unrecognized carrier codes, envelope errors without terminal transaction status | `TS`/`SUCCESS`/`SUCCESSFUL`, `TR`/`REVERSED`, definitive `TF`/`FAILED` | `true` while non-final or provisional |
 | M-Pesa (Daraja) | STK Push initiation, STK query `500.001.1001` or blank `ResultCode`, B2C initiation | Transient or unconfirmed STK query `ResultCode` values on poll (for example `1037`, `17`, `1001`) | `ResultCode === "0"`, definitive STK rejections (`1`, `1025`, `1032`, `1036`, `2001`, `2006`), STK and B2C webhooks | `true` for STK polls; **`false` for B2C** (await `ResultURL` webhook) |
-| Wave | Initiation, `processing` | `checkout_status === "expired"` on poll (late payment can still win) | `succeeded`, `reversed`, `failed`, confirmed webhooks | `true` while non-final or provisional |
+| Wave | Initiation, `processing` | `checkout_status === "expired"` on poll, or `checkout.session.payment_failed` while `checkout_status === "open"` | `succeeded`, `reversed`, closed-session `failed`, confirmed webhooks | `true` while non-final or provisional |
 | Paystack | Initiation, `pending`, `ongoing`, `queued`, `otp` | `abandoned` (`NormalizedStatus.EXPIRED`) | `success`, `reversed`, `failed`, `rejected`, `blocked` | `true` while non-final or provisional |
 | Flutterwave | Initiation, `pending`, `new` | N/A | `successful`, `completed`, `reversed`, `failed`, `cancelled` | `true` while non-final |
 | Orange Money | Initiation, `INITIATED`, `PENDING` | `EXPIRED` on poll | `SUCCESS`, `FAILED`, `CANCELLED`, confirmed webhooks | `true` while non-final or provisional |
@@ -201,7 +202,7 @@ Pass `waitForFinal: true` to `waitForSettlement()` to keep polling across provis
 
 ## Orange Money context store
 
-Orange Money Web Payment status queries require `orderId`, `amount`, and `payToken`. In multi-worker deployments, pass a shared `OrangePaymentContextStore` (for example backed by Redis or Postgres) into `OrangeMoneyClient`:
+Orange Money Web Payment status queries require `orderId`, `amount`, and `payToken`. In multi-worker deployments, pass a shared `OrangePaymentContextStore` (for example backed by Redis or Postgres) into `OrangeMoneyClient`. To protect `notifToken` and payment contexts at rest, wrap any store with [`EncryptedOrangeContextStore`](resilience.md#encrypting-orange-money-context-stores-with-aes-256-gcm):
 
 ```ts
 import { OrangeMoneyClient, OrangeMoneyConfig } from "js-momo-sdk";

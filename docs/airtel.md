@@ -59,6 +59,9 @@ try {
   const colStatus = await airtel.collection.getPaymentStatus(colRef);
   console.log("Success:", colStatus.isSuccessful());
 
+  // Refund a settled collection
+  await airtel.collection.refund(colRef);
+
   // Disbursement payout
   const disbRef = await airtel.disbursement.transfer({
     amount: "2000",
@@ -81,3 +84,7 @@ try {
 ## HTTP 200 business-rejection handling
 
 Airtel Money often returns HTTP `200 OK` with `status.success === false` or `data.transaction.status === "TF"`. JS MoMo SDK inspects every Airtel envelope automatically via `checkAirtelResponseStatus()` and raises `TransactionFailedError`, `BadRequestError`, or `JsMomoSDKError` with `referenceId`, `errorCode`, `reason`, and `provider: "Airtel Money"` attached.
+
+## Webhook verification
+
+Configure `webhookSecret` on `AirtelConfig` and verify inbound Base64 HMAC-SHA256 `x-signature` callbacks directly with `airtel.verifyWebhook(rawBody, signatureHeader)` (or pass `provider: "airtel_money"` to the Express, Fastify, or Fetch API webhook helpers, which automatically select Base64 HMAC encoding).

@@ -5,10 +5,12 @@ import { inspect } from "node:util";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
+import * as sdk from "../../src/index.js";
 import {
   AirtelAuth,
   AirtelClient,
   AirtelConfig,
+  AirtelMoneyProvider,
   ApiKeyResult,
   BadRequestError,
   BcAuthorizeResponse,
@@ -17,23 +19,31 @@ import {
   EncryptedOrangeContextStore,
   FlutterwaveClient,
   FlutterwaveConfig,
+  FlutterwaveProvider,
   JsMomoSDK,
   JsMomoSDKConfig,
   MpesaClient,
   MpesaConfig,
+  MpesaProvider,
+  MtnMomoProvider,
   OAuth2TokenResponse,
   OrangeMoneyClient,
   OrangeMoneyConfig,
+  OrangeMoneyProvider,
   PaymentRequest,
+  PaymentRouter,
   PaystackClient,
   PaystackConfig,
+  PaystackProvider,
   PqcKeyPair,
   ProductConfig,
   ProvisionResult,
   TlsConfig,
+  TokenCache,
   TokenResponse,
   WaveClient,
   WaveConfig,
+  WaveProvider,
   deriveCandidateReferenceId,
   detectCarrierFromMsisdn,
   validateAirtelReferenceId,
@@ -115,7 +125,7 @@ describe("Permanent SDK Cross-Cutting Invariants", () => {
     const waveClient = new WaveClient(waveCfg);
 
     const mpesaCfg = new MpesaConfig({
-      consumerKey: "mpesa-consumer-key",
+      consumerKey: nextCanary(),
       consumerSecret: nextCanary(),
       shortCode: "174379",
       passkey: nextCanary(),
@@ -138,12 +148,26 @@ describe("Permanent SDK Cross-Cutting Invariants", () => {
     const flwClient = new FlutterwaveClient(flwCfg);
 
     const orangeCfg = new OrangeMoneyConfig({
-      clientId: "orange-client-id",
+      clientId: nextCanary(),
       clientSecret: nextCanary(),
       merchantKey: nextCanary(),
       environment: "sandbox",
     });
     const orangeClient = new OrangeMoneyClient(orangeCfg);
+
+    const tokenCache = new TokenCache();
+    tokenCache.set("collection", nextCanary(), 3600);
+    const router = new PaymentRouter({
+      providers: [
+        new MtnMomoProvider(mtnSdk),
+        new AirtelMoneyProvider(airtelClient),
+        new WaveProvider(waveClient),
+        new MpesaProvider(mpesaClient),
+        new PaystackProvider(paystackClient),
+        new FlutterwaveProvider(flwClient),
+        new OrangeMoneyProvider(orangeClient),
+      ],
+    });
 
     const tokenResp = new TokenResponse({
       access_token: nextCanary(),
@@ -221,6 +245,8 @@ describe("Permanent SDK Cross-Cutting Invariants", () => {
       flwClient,
       orangeCfg,
       orangeClient,
+      tokenCache,
+      router,
       tokenResp,
       oauthResp,
       bcResp,
@@ -523,5 +549,214 @@ declare global {
       expect(airtelRef).not.toBeNull();
       expect(() => validateAirtelReferenceId(airtelRef!)).not.toThrow();
     }
+  });
+
+  it("enforces production HTTPS (allowLocalhost: false) and live-key guards across all 7 rail configs", () => {
+    const localUrl = "http://127.0.0.1:8080";
+    expect(
+      () => new JsMomoSDKConfig({ environment: "mtnuganda", baseUrl: localUrl }),
+    ).toThrow();
+    expect(
+      () =>
+        new AirtelConfig({
+          clientId: "cid",
+          clientSecret: "csec",
+          country: "UG",
+          currency: "UGX",
+          environment: "production",
+          baseUrl: localUrl,
+        }),
+    ).toThrow();
+    expect(
+      () =>
+        new WaveConfig({
+          apiKey: "wave_sn_prod_live123",
+          baseUrl: localUrl,
+        }),
+    ).toThrow();
+    expect(
+      () =>
+        new WaveConfig({
+          apiKey: "wave_sn_prod_live123",
+          environment: "sandbox",
+        }),
+    ).toThrow(RangeError);
+    expect(
+      () =>
+        new MpesaConfig({
+          consumerKey: "ck",
+          consumerSecret: "cs",
+          shortCode: "174379",
+          passkey: "pk",
+          environment: "production",
+          baseUrl: localUrl,
+        }),
+    ).toThrow();
+    expect(
+      () =>
+        new PaystackConfig({
+          secretKey: "sk_live_abc123",
+          baseUrl: localUrl,
+        }),
+    ).toThrow();
+    expect(
+      () =>
+        new PaystackConfig({
+          secretKey: "sk_live_abc123",
+          environment: "sandbox",
+        }),
+    ).toThrow(RangeError);
+    expect(
+      () =>
+        new FlutterwaveConfig({
+          secretKey: "FLWSECK-abc123-X",
+          baseUrl: localUrl,
+        }),
+    ).toThrow();
+    expect(
+      () =>
+        new FlutterwaveConfig({
+          secretKey: "FLWSECK-abc123-X",
+          environment: "sandbox",
+        }),
+    ).toThrow(RangeError);
+    expect(
+      () =>
+        new OrangeMoneyConfig({
+          clientId: "cid",
+          clientSecret: "csec",
+          merchantKey: "mk",
+          environment: "production",
+          apiPathPrefix: "/orange-money-webpay/sn/v1",
+          baseUrl: localUrl,
+        }),
+    ).toThrow();
+  });
+
+  it("keeps exported Error classes synced with docs/error-handling.md and verifies all documented native rail methods in docs/providers.md", () => {
+    const errorDoc = readFileSync(join(REPO_ROOT, "docs/error-handling.md"), "utf8");
+    const exportedErrors: string[] = [];
+    for (const [name, val] of Object.entries(sdk)) {
+      if (
+        typeof val === "function" &&
+        val.prototype &&
+        val.prototype instanceof Error
+      ) {
+        exportedErrors.push(name);
+        expect(errorDoc).toContain(`\`${name}\``);
+      }
+    }
+    expect(exportedErrors.length).toBeGreaterThanOrEqual(10);
+
+    const providersDoc = readFileSync(join(REPO_ROOT, "docs/providers.md"), "utf8");
+    const sectionMatch = providersDoc.match(
+      /## Native rail client methods([\s\S]*?)\n## /,
+    );
+    expect(sectionMatch).not.toBeNull();
+    const lines = (sectionMatch?.[1] ?? "")
+      .split(/\r?\n/)
+      .filter((l) => l.startsWith("- **`"));
+    expect(lines.length).toBe(5);
+
+    const sdkRecord = sdk as Record<string, unknown>;
+    for (const line of lines) {
+      const clsMatch = line.match(/^- \*\*`([A-Za-z0-9_]+)`:\*\*\s*(.+)$/);
+      expect(clsMatch).not.toBeNull();
+      const className = clsMatch![1]!;
+      const rest = clsMatch![2]!;
+      const cls = sdkRecord[className] as { prototype?: Record<string, unknown> };
+      expect(typeof cls).toBe("function");
+
+      const [methodsPart = "", helpersPart = ""] = rest.split(
+        "(plus standalone exported helpers",
+      );
+      for (const m of methodsPart.matchAll(/`([A-Za-z0-9_]+)\(\)`/g)) {
+        const methodName = m[1]!;
+        expect(
+          typeof cls.prototype?.[methodName],
+          `${className}.prototype.${methodName}`,
+        ).toBe("function");
+      }
+      for (const h of helpersPart.matchAll(/`([A-Za-z0-9_]+)\(\)`/g)) {
+        const helperName = h[1]!;
+        expect(typeof sdkRecord[helperName], `exported ${helperName}`).toBe("function");
+      }
+    }
+  });
+
+  it("rejects passing both fetch and tls simultaneously across all 7 SDK clients", () => {
+    const dummyFetch = async (): Promise<Response> => new Response("{}");
+    const tls = new TlsConfig({ minimumVersion: "TLSv1.3" });
+
+    expect(
+      () =>
+        new JsMomoSDK(
+          new JsMomoSDKConfig({
+            environment: "sandbox",
+            collection: new ProductConfig({
+              subscriptionKey: "sub",
+              apiUser: "550e8400-e29b-41d4-a716-446655440000",
+              apiKey: "key",
+            }),
+          }),
+          { fetch: dummyFetch, tls },
+        ),
+    ).toThrow(RangeError);
+    expect(
+      () =>
+        new AirtelClient(
+          new AirtelConfig({
+            clientId: "cid",
+            clientSecret: "csec",
+            country: "UG",
+            currency: "UGX",
+          }),
+          { fetch: dummyFetch, tls },
+        ),
+    ).toThrow(RangeError);
+    expect(
+      () =>
+        new WaveClient(new WaveConfig({ apiKey: "wave_sn_test_123" }), {
+          fetch: dummyFetch,
+          tls,
+        }),
+    ).toThrow(RangeError);
+    expect(
+      () =>
+        new MpesaClient(
+          new MpesaConfig({
+            consumerKey: "ck",
+            consumerSecret: "cs",
+            shortCode: "174379",
+            passkey: "pk",
+          }),
+          { fetch: dummyFetch, tls },
+        ),
+    ).toThrow(RangeError);
+    expect(
+      () =>
+        new PaystackClient(new PaystackConfig({ secretKey: "sk_test_123" }), {
+          fetch: dummyFetch,
+          tls,
+        }),
+    ).toThrow(RangeError);
+    expect(
+      () =>
+        new FlutterwaveClient(
+          new FlutterwaveConfig({ secretKey: "FLWSECK_TEST-123" }),
+          { fetch: dummyFetch, tls },
+        ),
+    ).toThrow(RangeError);
+    expect(
+      () =>
+        new OrangeMoneyClient(
+          new OrangeMoneyConfig({
+            clientId: "cid",
+            clientSecret: "csec",
+            merchantKey: "mk",
+          }),
+          { fetch: dummyFetch, tls },
+        ),
+    ).toThrow(RangeError);
   });
 });

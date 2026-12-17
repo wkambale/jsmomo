@@ -7,9 +7,10 @@ JS MoMo SDK verifies inbound webhook deliveries using constant-time digest compa
 ```ts
 import { WebhookHandler } from "js-momo-sdk";
 
-// Standard HMAC-SHA256 / HMAC-SHA512 (e.g. Paystack uses algorithm: "sha512")
+// Standard HMAC-SHA256 / HMAC-SHA512 (e.g. Paystack uses algorithm: "sha512", Airtel uses encoding: "base64")
 WebhookHandler.verifyHmacSignature(rawBodyBytes, signatureHeader, secret, {
   algorithm: "sha256",
+  encoding: "hex",
 });
 
 // Timestamped HMAC (e.g. Wave uses timestampSeparator: "")
@@ -74,6 +75,8 @@ const verifyWebhook = createFastifyWebhookPreHandler({
   httpErrorStatus: 401,
 });
 ```
+
+All framework helpers (`verifyRawWebhookRequest`, `verifyWebWebhookRequest`, `createExpressWebhookMiddleware`, and `createFastifyWebhookPreHandler`) accept `encoding?: "hex" | "base64"` and automatically default to `"base64"` when `provider` is `"airtel"` or `"airtel_money"` (while still respecting an explicit `encoding` override).
 
 ## Next.js App Router / Fetch API / Edge Runtime
 
