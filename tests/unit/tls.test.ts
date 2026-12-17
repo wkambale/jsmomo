@@ -8,9 +8,11 @@ import {
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import * as http from "node:http";
 import * as https from "node:https";
+import * as net from "node:net";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { TLSSocket } from "node:tls";
 import { inspect } from "node:util";
 import { describe, expect, it } from "vitest";
 
@@ -19,6 +21,7 @@ import {
   AirtelConfig,
   FlutterwaveClient,
   FlutterwaveConfig,
+  HttpClient,
   JsMomoSDK,
   JsMomoSDKConfig,
   MpesaClient,
@@ -340,5 +343,137 @@ describe("TLS hardening, PQC TLS diagnostics, and Airtel payload signing", () =>
       privateKeyEncoding: { type: "pkcs8", format: "pem" },
     });
     expect(() => signAirtelPayload("hi", ec.publicKey)).toThrow(TypeError);
+  });
+
+  it("supports IPv6 literal URLs, combined-PEM mTLS, mid-body timeouts, pre-header close, and rejects fetch+tls", async () => {
+    // 1. Rejects passing both fetch and tls (prevents silent TLS bypass)
+    const dummyFetch = async (): Promise<Response> => new Response("{}");
+    expect(
+      () =>
+        new HttpClient({
+          baseUrl: "https://example.com",
+          fetch: dummyFetch,
+          tls: new TlsConfig(),
+        }),
+    ).toThrow(RangeError);
+    expect(
+      () =>
+        new AirtelClient(
+          new AirtelConfig({
+            clientId: "cid",
+            clientSecret: "csec",
+            country: "UG",
+            currency: "UGX",
+          }),
+          { fetch: dummyFetch, tls: new TlsConfig() },
+        ),
+    ).toThrow(RangeError);
+
+    // 2. IPv6 literal URL works via createTlsFetch (strips brackets from URL.hostname)
+    const ipv6Server = http.createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("ipv6-ok");
+    });
+    await new Promise<void>((resolve) => ipv6Server.listen(0, "::1", resolve));
+    const ipv6Port = (ipv6Server.address() as AddressInfo).port;
+    try {
+      const tlsFetch = createTlsFetch({ preferPostQuantum: false });
+      const res = await tlsFetch(`http://[::1]:${ipv6Port}/ping`);
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe("ipv6-ok");
+    } finally {
+      await new Promise<void>((resolve) => ipv6Server.close(() => resolve()));
+    }
+
+    // 3. Combined cert+key PEM passed as `cert` alone authenticates mTLS; cert-only PEM fails closed
+    const { cert, key } = generateSelfSignedCertPem();
+    const combinedPem = `${cert}\n${key}`;
+    let sawAuthorizedPeer = false;
+    const mtlsServer = https.createServer(
+      {
+        cert,
+        key,
+        ca: cert,
+        requestCert: true,
+        rejectUnauthorized: true,
+        minVersion: "TLSv1.3",
+      },
+      (req, res) => {
+        sawAuthorizedPeer = (req.socket as TLSSocket).authorized;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+      },
+    );
+    await new Promise<void>((resolve) => mtlsServer.listen(0, "127.0.0.1", resolve));
+    const mtlsPort = (mtlsServer.address() as AddressInfo).port;
+    try {
+      const combinedFetch = createTlsFetch(
+        new TlsConfig({ ca: cert, cert: combinedPem, minimumVersion: "TLSv1.3" }),
+      );
+      const okRes = await combinedFetch(`https://localhost:${mtlsPort}/mtls`);
+      expect(okRes.status).toBe(200);
+      expect(sawAuthorizedPeer).toBe(true);
+
+      const certOnlyFetch = createTlsFetch(
+        new TlsConfig({ ca: cert, cert, minimumVersion: "TLSv1.3" }),
+      );
+      await expect(
+        certOnlyFetch(`https://localhost:${mtlsPort}/mtls`),
+      ).rejects.toThrow();
+    } finally {
+      await new Promise<void>((resolve) => mtlsServer.close(() => resolve()));
+    }
+
+    // 4. Mid-body AbortSignal timeout preserves TimeoutError and TimeoutException telemetry
+    const stallSockets = new Set<net.Socket>();
+    const stallServer = http.createServer((_req, res) => {
+      if (res.socket) stallSockets.add(res.socket);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.write('{"partial":');
+    });
+    await new Promise<void>((resolve) => stallServer.listen(0, "127.0.0.1", resolve));
+    const stallPort = (stallServer.address() as AddressInfo).port;
+    try {
+      const errorTypes: Array<string | null> = [];
+      const client = new HttpClient({
+        baseUrl: `http://127.0.0.1:${stallPort}`,
+        allowLocalhost: true,
+        timeout: 0.12,
+        tls: new TlsConfig({ preferPostQuantum: false }),
+        telemetry: {
+          onRequest: (e) => errorTypes.push(e.errorType),
+          onWebhook: () => {},
+        },
+      });
+      await expect(
+        client.request("GET", "/stall", { headers: {} }),
+      ).rejects.toMatchObject({
+        reason: "TimeoutError",
+      });
+      expect(errorTypes).toEqual(["TimeoutException"]);
+      client.close();
+    } finally {
+      for (const s of stallSockets) s.destroy();
+      await new Promise<void>((resolve) => stallServer.close(() => resolve()));
+    }
+
+    // 5. Pre-header close (HTTP 101 Switching Protocols) rejects promptly instead of hanging
+    const rawServer = net.createServer((socket) => {
+      socket.once("data", () => {
+        socket.end(
+          "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+        );
+      });
+    });
+    await new Promise<void>((resolve) => rawServer.listen(0, "127.0.0.1", resolve));
+    const rawPort = (rawServer.address() as AddressInfo).port;
+    try {
+      const tlsFetch = createTlsFetch({ preferPostQuantum: false });
+      await expect(tlsFetch(`http://127.0.0.1:${rawPort}/upgrade`)).rejects.toThrow(
+        /closed before response headers/i,
+      );
+    } finally {
+      await new Promise<void>((resolve) => rawServer.close(() => resolve()));
+    }
   });
 });

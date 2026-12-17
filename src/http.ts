@@ -636,6 +636,11 @@ export class HttpClient {
     this.maxRetries = maxRetries;
     this.retryBackoff = retryBackoff;
     this.maxResponseBytes = maxBytes;
+    if (options.fetch && options.tls) {
+      throw new RangeError(
+        "Cannot specify both 'fetch' and 'tls'; wrap createTlsFetch(tls) in your custom fetch",
+      );
+    }
     this.fetchImpl =
       options.fetch ?? (options.tls ? createTlsFetch(options.tls) : globalThis.fetch);
     this.telemetry = options.telemetry ?? null;

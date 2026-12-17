@@ -465,7 +465,100 @@ describe("AES-256-GCM, EncryptedOrangeContextStore, ML-KEM, and ML-DSA", () => {
         expect(() =>
           verifyPaymentResult(JSON.stringify(rawObj), kp.publicKeyPem),
         ).toThrow(/verification failed/);
+
+        // Non-canonical base64url signature malleability rejected (% 4 === 1 and unused padding bits)
+        const badLenSig = new PqcSignature({
+          alg: sig.alg,
+          sig: `${sig.sig}A`,
+          ctx: sig.ctx,
+          kid: sig.kid,
+        });
+        expect(() =>
+          verifyPqcPayload("settlement-ledger-entry", badLenSig, kp.publicKeyPem, {
+            expectedContext: "momo-sdk:ledger:v1",
+          }),
+        ).toThrow(CryptoError);
       }
     },
   );
+
+  it("hardens envelope kid validation, prototype alg lookup, HKDF length bounds, and canonical base64url", () => {
+    const key = generateAes256Key();
+
+    // 1. NUL-byte AAD boundary injection & empty kid confusion rejected
+    const sealed = sealAes256Gcm("secret", key, {
+      keyId: "k1",
+      aad: "tenantA\x00order-1",
+    });
+    const forgedNul = JSON.stringify({
+      ...sealed.toDict(),
+      kid: "k1\u0000tenantA",
+    });
+    expect(() => AesGcmEnvelope.fromJson(forgedNul)).toThrow(CryptoError);
+    expect(() => openAes256Gcm(forgedNul, key, { aad: "order-1" })).toThrow(
+      CryptoError,
+    );
+    expect(() =>
+      openAes256Gcm(
+        new AesGcmEnvelope({
+          nonce: sealed.nonce,
+          ct: sealed.ct,
+          kid: "k1\u0000tenantA",
+        }),
+        key,
+        { aad: "order-1" },
+      ),
+    ).toThrow(CryptoError);
+
+    const noKidSealed = sealAes256Gcm("secret", key, { aad: "order-2" });
+    const forgedEmptyKid = JSON.stringify({ ...noKidSealed.toDict(), kid: "" });
+    expect(() => AesGcmEnvelope.fromJson(forgedEmptyKid)).toThrow(CryptoError);
+    expect(() => openAes256Gcm(forgedEmptyKid, key, { aad: "order-2" })).toThrow(
+      CryptoError,
+    );
+
+    // 2. Object.prototype property bypass rejected in PqcEnvelope
+    for (const protoAlg of ["toString", "constructor", "valueOf", "__proto__"]) {
+      const protoJson = JSON.stringify({
+        v: 1,
+        alg: protoAlg,
+        kem_ct: "AAAA",
+        salt: "A".repeat(43),
+        nonce: "A".repeat(16),
+        ct: "A".repeat(22),
+      });
+      expect(() => PqcEnvelope.fromJson(protoJson)).toThrow(CryptoError);
+      expect(() =>
+        openPqcEnvelope(
+          new PqcEnvelope({
+            alg: protoAlg as "ML-KEM-768+HKDF-SHA256+AES-256-GCM",
+            kemCt: "AAAA",
+            salt: "A".repeat(43),
+            nonce: "A".repeat(16),
+            ct: "A".repeat(22),
+          }),
+          "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----",
+        ),
+      ).toThrow(CryptoError);
+    }
+
+    // 3. RFC 5869 HKDF length bounds enforced (1..8160 integers)
+    const ikm = new Uint8Array(32).fill(1);
+    const salt = new Uint8Array(32).fill(2);
+    const info = new Uint8Array(4).fill(3);
+    expect(hkdfSha256(ikm, salt, info, 8160).byteLength).toBe(8160);
+    for (const badLen of [0, -1, 32.5, Number.NaN, Number.POSITIVE_INFINITY, 8161]) {
+      expect(() => hkdfSha256(ikm, salt, info, badLen)).toThrow(RangeError);
+    }
+
+    // 4. Non-canonical / % 4 === 1 base64url rejected on AES-GCM nonce/ct
+    const forgedNonce = new AesGcmEnvelope({
+      nonce: `${noKidSealed.nonce}A`,
+      ct: noKidSealed.ct,
+      kid: null,
+    });
+    expect(() => openAes256Gcm(forgedNonce, key, { aad: "order-2" })).toThrow(
+      CryptoError,
+    );
+  });
 });
